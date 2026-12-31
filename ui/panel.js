@@ -41,7 +41,7 @@ function options() {
 async function setup() {
   const s = await vigil.call('ai.status');
   const hurt = s.parts.some(p => p.health === 'broken');
-  const need = hurt || (v.stt === 'local' && !s.stt) || (v.mt === 'local' && !s.mt);
+  const need = hurt || (s.hears && v.stt === 'local' && !s.stt) || (v.mt === 'local' && !s.mt);
   $('setup').hidden = !need;
   if (!need) return;
   const bar = h('progress', { hidden: true }), text = h('p.muted', { role: 'status' }), b = h('button.btn', { type: 'button' }, 'Скачать модели');

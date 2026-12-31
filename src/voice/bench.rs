@@ -51,6 +51,14 @@ fn median(mut v: Vec<u64>) -> u64 {
     v.get(v.len() / 2).copied().unwrap_or(0)
 }
 
+fn processor() -> String {
+    #[cfg(target_os = "macos")]
+    if let Ok(o) = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "machdep.cpu.brand_string"]).output() {
+        return String::from_utf8_lossy(&o.stdout).trim().to_string();
+    }
+    std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default()
+}
+
 /// Один движок: загрузка с нуля, первый ответ, обычный ответ и наибольшая память.
 fn measure(ai: &Ai, kind: Kind, work: &mut dyn FnMut(usize) -> Result<(), String>) -> Result<Value, String> {
     let t = Instant::now();
@@ -73,21 +81,28 @@ fn measure(ai: &Ai, kind: Kind, work: &mut dyn FnMut(usize) -> Result<(), String
 pub fn run(ai: &Ai, dir: &Path, say: impl Fn(&str)) -> Result<Value, String> {
     let Some(_turn) = Turn::take() else { return Err("замер уже идёт".into()) };
     let plan = ai.engines.plan();
-    if !ai.engines.ready(Kind::Whisper, &plan.quality) || !ai.engines.ready(Kind::Llama, "") {
+    // На Mac речь распознаёт сама система, там меряем только перевод.
+    let hears = ai.engines.ready(Kind::Whisper, &plan.quality);
+    if ai.engines.system() {
+        return Err("замер нужен скачанным моделям, а сейчас выбран перевод macOS".into());
+    }
+    if !hears && !cfg!(target_os = "macos") || !ai.engines.ready(Kind::Llama, "") {
         return Err("для замера нужны локальные модели: нажмите «Скачать модели»".into());
     }
     let v = Voice { stt: Where::Local, mt: Where::Local, tts: Where::Local, source: "en".into(), ..ai.voice() };
     // Речь читает голос Windows. Если английского голоса нет, вместо неё идёт звук той же длины: скорость от слов не зависит.
     let (mut speech_kind, mut clips) = ("голос", vec![]);
-    for l in LINES {
+    for l in LINES.iter().filter(|_| hears) {
         clips.push(speech::synth(ai, l, "en", 1.0, &v).ok().and_then(|w| segment::to_speech(&w)).unwrap_or_else(|| {
             speech_kind = "звук";
             segment::wav(&(0..64_000).map(|i| (i as f32 * 0.07).sin() * 0.2).collect::<Vec<_>>())
         }));
     }
     ai.engines.stop_all();
-    say("Распознавание речи…");
-    let stt = measure(ai, Kind::Whisper, &mut |i| ai.transcribe(&clips[i], &v).map(|_| ()))?;
+    if hears {
+        say("Распознавание речи…");
+    }
+    let stt = if hears { measure(ai, Kind::Whisper, &mut |i| ai.transcribe_all(&clips[i], &v).map(|_| ()))? } else { Value::Null };
     let run = ai.engines.running();
     ai.engines.stop_all();
     say("Перевод…");
@@ -101,7 +116,7 @@ pub fn run(ai: &Ai, dir: &Path, say: impl Fn(&str)) -> Result<Value, String> {
     ai.engines.stop_all();
     ai.clear_cache();
     let r = json!({
-        "time": news::now(), "version": env!("CARGO_PKG_VERSION"), "cores": cores(), "cpu": std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default(),
+        "time": news::now(), "version": env!("CARGO_PKG_VERSION"), "cores": cores(), "cpu": processor(),
         "plan": plan.json(), "speech": speech_kind, "stt": stt, "mt": mt,
         "stt_device": run["stt"]["device"], "mt_device": run2["mt"]["device"], "refused": run2["refused"],
     });

@@ -4,9 +4,12 @@
 mod app;
 mod assets;
 mod care;
+mod chime;
 mod config;
 mod digest;
 mod ext;
+mod fetch;
+mod finder;
 mod games;
 mod gate;
 mod http;
@@ -17,8 +20,10 @@ mod keys;
 mod marks;
 mod log;
 mod news;
+mod omni;
 mod onair;
 mod patch;
+mod played;
 mod profiles;
 mod pins;
 mod platform;
@@ -26,11 +31,13 @@ mod rest;
 mod screens;
 mod shield;
 mod steam;
+mod sponsor;
 mod store;
 mod sync;
 #[cfg(test)]
 mod testserver;
 mod tongue;
+mod update;
 mod url;
 mod voice;
 mod watch;
@@ -99,6 +106,8 @@ fn main() {
         settings.voice.target = "en".into();
     }
     care::set_dns(&dir, &settings.general.doh.mode, &settings.general.doh.url);
+    #[cfg(target_os = "macos")]
+    platform::quiet_restart();
     let events = EventLoopBuilder::<UserEvent>::with_user_event().build();
     #[cfg(windows)]
     let icon = {
@@ -107,13 +116,12 @@ fn main() {
     };
     #[cfg(not(windows))]
     let icon = None;
-    let window = WindowBuilder::new()
+    let window = platform::main_frame(WindowBuilder::new())
         .with_window_icon(icon)
         .with_title("Vigil")
         .with_theme(Some(Theme::Dark))
         .with_visible(false)
         .with_background_color(App::backdrop(&settings))
-        .with_decorations(cfg!(windows))
         .with_min_inner_size(LogicalSize::new(640.0, 420.0))
         .build(&events);
     let window = match window {
@@ -122,12 +130,11 @@ fn main() {
     };
     platform::own_frame(&window);
     platform::wait_copies(&dir, events.create_proxy());
-    let pip = WindowBuilder::new()
+    let pip = platform::frame(WindowBuilder::new())
         .with_title(tongue::t("Vigil: видео"))
         .with_visible(false)
         .with_always_on_top(true)
         .with_background_color((0, 0, 0, 255))
-        .with_decorations(cfg!(windows))
         .with_min_inner_size(LogicalSize::new(220.0, 124.0))
         .build(&events);
     let pip = match pip {
@@ -136,13 +143,12 @@ fn main() {
     };
     platform::own_frame(&pip);
     let extra = |title: &str, top: bool, w: f64, h: f64| {
-        WindowBuilder::new()
+        platform::frame(WindowBuilder::new())
             .with_title(tongue::t(title))
             .with_visible(false)
             .with_always_on_top(top)
             .with_theme(Some(Theme::Dark))
             .with_background_color(App::backdrop(&settings))
-            .with_decorations(cfg!(windows))
             .with_min_inner_size(LogicalSize::new(w, h))
             .build(&events)
     };
@@ -180,6 +186,11 @@ fn main() {
             Event::UserEvent(UserEvent::Leave) => quit = true,
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => app.layout(),
             Event::WindowEvent { event: WindowEvent::Moved(_), .. } => app.moved(),
+            // Ссылка из другой программы и щелчок по значку в Dock.
+            #[cfg(target_os = "macos")]
+            Event::Opened { urls } => urls.into_iter().for_each(|u| app.handle(UserEvent::External(u.to_string()))),
+            #[cfg(target_os = "macos")]
+            Event::Reopen { .. } => app.handle(UserEvent::External(String::new())),
             Event::UserEvent(e) => app.handle(e),
             _ => {}
         }
@@ -236,5 +247,7 @@ fn fatal(text: &str) {
 }
 #[cfg(not(windows))]
 fn fatal(text: &str) {
+    #[cfg(target_os = "macos")]
+    platform::alert(&tongue::say(text), false);
     eprintln!("{text}");
 }

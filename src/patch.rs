@@ -133,7 +133,7 @@ pub fn classify(text: &str) -> &'static str {
         let inverse = has(
             &t,
             &[
-                "cooldown", "cost", "price", "reload", "recoil", "spread", "delay", "cast time", "cast point", "wind-up",
+                "cooldown", "cost", "price", "reload", "draw time", "first draw", "time between", "time to ", "holster", "raise time", "charge time", "recoil", "spread", "delay", "cast time", "cast point", "wind-up",
                 "damage taken", "downtime", "перезаряд", "стоимост", "цена", "отдач", "разброс", "задержк", "время применения",
                 "получаемый урон",
             ],
@@ -197,6 +197,7 @@ mod tests {
             ("Урон снижен с 50 до 40", "nerf"),
             ("Стоимость увеличена с 100 до 120", "nerf"),
             ("Fixed a crash when reload was increased", "fix"),
+            ("First draw (time between pick-up and fire) time increased", "nerf"),
             ("Added a new map", "new"),
             ("Добавлена новая карта", "new"),
             ("Adjusted lighting on Mirage", "change"),

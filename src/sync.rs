@@ -536,7 +536,7 @@ pub fn hello(service: &str) -> Result<(), String> {
 
 /// Возвращает токен, номер аккаунта и логин.
 pub fn login(service: &str, login: &str, password: &str) -> Result<(String, String, String), String> {
-    let body = json!({"login": login, "password": password, "device": if cfg!(windows) { "Windows" } else { "Linux" }});
+    let body = json!({"login": login, "password": password, "device": if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "Mac" } else { "Linux" }});
     let (code, v) = Wire { service: service.into(), token: String::new() }.call("POST", "/v1/login", Some(&body))?;
     let s = |k: &str| v[k].as_str().filter(|x| !x.is_empty()).map(String::from);
     match (code, s("token"), s("account")) {

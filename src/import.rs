@@ -92,11 +92,27 @@ pub fn sources() -> Vec<Source> {
     let var = |n: &str| std::env::var_os(n).map(PathBuf::from).unwrap_or_default();
     if cfg!(windows) {
         find(&var("APPDATA"), &var("LOCALAPPDATA"))
+    } else if cfg!(target_os = "macos") && std::env::var_os("VIGIL_TEST_BROWSERS").is_none() {
+        let d = var("HOME").join("Library/Application Support");
+        find(&d, &d)
     } else {
         // Для разработки: те же папки внутри одной.
         let d = var("VIGIL_TEST_BROWSERS");
         find(&d, &d)
     }
+}
+
+/// Те же браузеры в macOS держат профили под другими именами.
+fn place(base: &Path, path: &str) -> PathBuf {
+    const MAC: [(&str, &str); 4] = [
+        ("Mozilla/Firefox/Profiles", "Firefox/Profiles"),
+        ("Microsoft/Edge/User Data", "Microsoft Edge"),
+        ("Opera Software/Opera Stable", "com.operasoftware.Opera"),
+        ("Opera Software/Opera GX Stable", "com.operasoftware.OperaGX"),
+    ];
+    let there = MAC.iter().find(|m| path == m.0).map(|m| m.1).unwrap_or(path.trim_end_matches("/User Data"));
+    let p = base.join(there);
+    if cfg!(target_os = "macos") && p.is_dir() && !base.join(path).is_dir() { p } else { base.join(path) }
 }
 
 fn find(roaming: &Path, local: &Path) -> Vec<Source> {
@@ -107,7 +123,7 @@ fn find(roaming: &Path, local: &Path) -> Vec<Source> {
         }
     };
     for (name, path) in FIREFOX {
-        let mut dirs = folders(&roaming.join(path), &["places.sqlite"]);
+        let mut dirs = folders(&place(roaming, path), &["places.sqlite"]);
         if name == "Firefox" {
             // Firefox из Microsoft Store держит профиль в своей песочнице.
             for e in fs::read_dir(local.join("Packages")).into_iter().flatten().flatten() {
@@ -137,10 +153,10 @@ fn find(roaming: &Path, local: &Path) -> Vec<Source> {
             .collect()
     };
     for (name, path) in CHROMIUM {
-        add(name, Kind::Chromium, chromium(local.join(path)));
+        add(name, Kind::Chromium, chromium(place(local, path)));
     }
     for (name, path) in OPERA {
-        add(name, Kind::Chromium, chromium(roaming.join(path)));
+        add(name, Kind::Chromium, chromium(place(roaming, path)));
     }
     out
 }

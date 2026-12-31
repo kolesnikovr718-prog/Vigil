@@ -20,7 +20,7 @@ pub struct Settings {
     pub stage: Stage,
 }
 
-const VERSION: u32 = 13;
+const VERSION: u32 = 16;
 
 fn none() -> u32 {
     0
@@ -57,12 +57,28 @@ pub struct Theme {
     pub compact: bool,
     /// Плавные переходы вкладок, панели и страниц.
     pub motion: bool,
+    /// В полном экране панели прячутся за край и выезжают под курсором.
+    pub immerse: bool,
+    /// Витраж, который собирается, пока открывается окно.
+    pub splash: bool,
+    /// Панели принимают цвета игры, страница которой открыта.
+    pub game_tint: bool,
+    /// Тихие звуки кнопок, вкладок и уведомлений.
+    pub sounds: bool,
+    /// Их громкость, в процентах.
+    pub sound_level: u8,
     /// top | bottom | left
     pub tabs: String,
-    /// Боковая панель закрепов, когда вкладки сверху или снизу.
+    /// Боковая панель закреплена: стоит всегда и отодвигает страницу. Иначе она выезжает у левого края.
     pub side: bool,
+    /// Выезжать, когда курсор у левого края окна.
+    pub side_peek: bool,
     /// С названиями, а не только со значками.
     pub side_wide: bool,
+    /// Ширина панели с названиями: её меняют, потянув за край.
+    pub side_size: u16,
+    /// На какой высоте ручка панели, в процентах.
+    pub side_grip: u8,
     pub background_dim: u8,
     /// Порядок блоков домашней страницы; отсутствующие скрыты.
     pub home_blocks: Vec<String>,
@@ -77,14 +93,22 @@ impl Default for Theme {
             heading_font: "alegreya".into(),
             font_size: 16,
             scale: 0,
-            corners: "cut".into(),
+            corners: "round".into(),
             compact: false,
             motion: true,
+            immerse: true,
+            splash: true,
+            game_tint: true,
+            sounds: false,
+            sound_level: 40,
             tabs: "top".into(),
-            side: true,
+            side: false,
+            side_peek: true,
             side_wide: true,
+            side_size: 224,
+            side_grip: 50,
             background_dim: 60,
-            home_blocks: ["search", "bookmarks", "news", "patches"].map(String::from).to_vec(),
+            home_blocks: ["search", "today", "bookmarks", "games", "recent", "news"].map(String::from).to_vec(),
             custom_css: String::new(),
         }
     }
@@ -108,6 +132,8 @@ pub struct Voice {
     pub tts: Where,
     /// Качество локального распознавания: fast | balanced | best
     pub stt_quality: String,
+    /// Модель локального перевода: fast | balanced | best
+    pub mt_quality: String,
     pub use_gpu: bool,
     /// eco | balanced | fast: сколько сил компьютера отдать локальному переводу.
     pub preset: String,
@@ -159,6 +185,7 @@ impl Default for Voice {
             mt: Where::Local,
             tts: Where::Local,
             stt_quality: "balanced".into(),
+            mt_quality: "fast".into(),
             use_gpu: true,
             preset: "balanced".into(),
             idle_minutes: 3,
@@ -385,6 +412,12 @@ pub struct Perf {
     pub sleep_minutes: u32,
     /// Замораживать фоновые вкладки, когда запущена полноэкранная игра.
     pub game_mode: bool,
+    /// Когда ограничивать скорость загрузок: off | game | always, и до скольких КБ/с.
+    pub load_when: String,
+    pub load_limit: u32,
+    /// Пропускать рекламные вставки в роликах YouTube, а с ними саморекламу и просьбы подписаться.
+    pub sponsor: bool,
+    pub sponsor_more: bool,
     /// Держать новую вкладку готовой, чтобы она открывалась мгновенно.
     pub instant_tab: bool,
     /// off | balanced | strict: встроенная защита WebView2 от слежки.
@@ -408,7 +441,7 @@ pub struct Perf {
 
 impl Default for Perf {
     fn default() -> Self {
-        Self { sleep_minutes: 20, game_mode: true, instant_tab: true, tracking: "strict".into(), adblock: true, adblock_off: vec![],
+        Self { sleep_minutes: 20, game_mode: true, load_when: "game".into(), load_limit: 2048, sponsor: true, sponsor_more: false, instant_tab: true, tracking: "strict".into(), adblock: true, adblock_off: vec![],
             filters: String::new(), preload: true, low_quality: false, never_sleep: vec![], auto_profiles: false, memory_limit: 0, profiles: vec![] }
     }
 }
@@ -449,6 +482,10 @@ pub struct General {
     /// Что человек разрешил и запретил сайтам: адрес сайта, вид, ответ.
     pub sites: BTreeMap<String, BTreeMap<String, bool>>,
     pub wipe: Wipe,
+    /// Запоминать текст открытых страниц для поиска по истории.
+    pub page_text: bool,
+    /// Самому искать и ставить новые версии Vigil.
+    pub updates: bool,
     pub doh: Doh,
     /// Крестик прячет окно в трей, а не закрывает браузер.
     pub tray: bool,
@@ -494,6 +531,8 @@ impl Default for General {
             zoom: BTreeMap::new(),
             sites: BTreeMap::new(),
             wipe: Wipe::default(),
+            page_text: true,
+            updates: true,
             doh: Doh::default(),
             tray: false,
             tray_known: false,
@@ -516,7 +555,7 @@ pub fn data_dir() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
-        std::env::var_os("HOME").map(|h| Path::new(&h).join(".config"))
+        std::env::var_os("HOME").map(|h| Path::new(&h).join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" }))
     };
     base.unwrap_or_else(|| ".".into()).join("Vigil")
 }
@@ -630,6 +669,30 @@ impl Settings {
             // До этой версии Vigil был только на русском: после обновления язык сам не меняется.
             s["general"]["lang"] = json!("ru");
         }
+        if version < 14 && s["theme"].is_object() {
+            // Панель закрепов теперь выезжает сама, а на домашней странице первыми стоят игры.
+            s["theme"]["side"] = json!(false);
+            if s["theme"]["home_blocks"] == json!(["search", "bookmarks", "news", "patches"]) {
+                s["theme"]["home_blocks"] = json!(["search", "bookmarks", "games", "news"]);
+            }
+        }
+        if version < 15 && s["theme"].is_object() {
+            // Окошки и карточки уже скруглены, теперь так же выглядят поля и кнопки. Прямые углы человек выбирал сам.
+            if s["theme"]["corners"] == "cut" {
+                s["theme"]["corners"] = json!("round");
+            }
+            if let Some(b) = s.pointer_mut("/theme/home_blocks").and_then(|b| b.as_array_mut()).filter(|b| b.contains(&json!("games")) && !b.contains(&json!("recent"))) {
+                let at = b.iter().position(|x| x == "games").map_or(b.len(), |i| i + 1);
+                b.insert(at, json!("recent"));
+            }
+        }
+        if version < 16 && s["theme"].is_object() {
+            // Сводка дня встаёт под поиском. Кто поиск убрал, собирал страницу сам.
+            if let Some(b) = s.pointer_mut("/theme/home_blocks").and_then(|b| b.as_array_mut()).filter(|b| b.contains(&json!("search")) && !b.contains(&json!("today"))) {
+                let at = b.iter().position(|x| x == "search").map_or(0, |i| i + 1);
+                b.insert(at, json!("today"));
+            }
+        }
         // Файл более новой версии остаётся со своим номером: иначе её переносы не сработали бы при возвращении.
         if version < VERSION as u64 {
             s["version"] = json!(VERSION);
@@ -675,12 +738,18 @@ pub mod secret {
 
     pub fn save_to(path: &Path, key: &str) -> io::Result<()> {
         if key.is_empty() {
+            forget(path);
             return match std::fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
             };
         }
-        write_atomic(path, &seal(key.as_bytes())?)
+        let sealed = seal(key.as_bytes())?;
+        forget(path);
+        write_atomic(path, &sealed)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        Ok(())
     }
 
     /// None — ключа нет. Ошибка — ключ есть, но расшифровать его нельзя, например после переноса на другой компьютер.
@@ -727,12 +796,38 @@ pub mod secret {
     fn open(d: &[u8]) -> io::Result<Vec<u8>> {
         dpapi(d, false)
     }
-    // Сборка не под Windows нужна только для разработки: ключ хранится как есть.
-    #[cfg(not(windows))]
+    // Сам ключ лежит в «Связке ключей», а в файле только номер записи. Тесты чужую связку не трогают.
+    #[cfg(all(target_os = "macos", not(test)))]
+    const CHAIN: &str = "Vigil";
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn seal(d: &[u8]) -> io::Result<Vec<u8>> {
+        let id = format!("{:016x}", crate::random_u64());
+        security_framework::passwords::set_generic_password(CHAIN, &id, d).map_err(io::Error::other)?;
+        Ok(format!("keychain:{id}").into_bytes())
+    }
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn open(d: &[u8]) -> io::Result<Vec<u8>> {
+        match d.strip_prefix(b"keychain:") {
+            Some(id) => security_framework::passwords::get_generic_password(CHAIN, &String::from_utf8_lossy(id)).map_err(io::Error::other),
+            None => Ok(d.to_vec()), // ключ, записанный прежней сборкой
+        }
+    }
+    /// Запись, на которую больше никто не ссылается, из связки убирается.
+    #[cfg(all(target_os = "macos", not(test)))]
+    fn forget(path: &Path) {
+        if let Some(id) = std::fs::read(path).ok().as_deref().and_then(|d| d.strip_prefix(b"keychain:")) {
+            let _ = security_framework::passwords::delete_generic_password(CHAIN, &String::from_utf8_lossy(id));
+        }
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    fn forget(_: &Path) {}
+
+    // Прочие сборки нужны только для разработки: ключ хранится как есть.
+    #[cfg(not(any(windows, all(target_os = "macos", not(test)))))]
     fn seal(d: &[u8]) -> io::Result<Vec<u8>> {
         Ok(d.to_vec())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, all(target_os = "macos", not(test)))))]
     fn open(d: &[u8]) -> io::Result<Vec<u8>> {
         Ok(d.to_vec())
     }
@@ -777,7 +872,7 @@ mod tests {
             "perf":{"low_quality":true,"memory_limit":2048},"general":{"bookmarks":[{"title":"A","url":"https://a/"}]}}"#;
         std::fs::write(d.join("settings.json"), old).unwrap();
         let mut s = Settings::load(&d);
-        assert_eq!((s.theme.preset.as_str(), s.theme.corners.as_str(), s.theme.font_size), ("voron", "cut", 18));
+        assert_eq!((s.theme.preset.as_str(), s.theme.corners.as_str(), s.theme.font_size), ("voron", "round", 18));
         assert_eq!((s.voice.target.as_str(), s.voice.stt), ("de", Where::Cloud));
         assert_eq!((s.perf.low_quality, s.perf.memory_limit, s.general.bookmarks.len()), (false, 2048, 1));
         assert!(s.voice.cloud_consent.host.is_empty() && !s.voice.cloud_shared_audio);
@@ -809,6 +904,30 @@ mod tests {
         // Файл без раздела игр не теряет остальные настройки.
         std::fs::write(d.join("settings.json"), r#"{"version":7,"theme":{"preset":"voron"}}"#).unwrap();
         assert_eq!(Settings::load(&d).theme.preset, "voron");
+    }
+
+    #[test]
+    fn side_panel_starts_hidden_and_own_home_blocks_stay() {
+        let d = std::env::temp_dir().join(format!("vigil-set-{}", crate::random_u64()));
+        std::fs::create_dir_all(&d).unwrap();
+        let read = |t: &str| {
+            std::fs::write(d.join("settings.json"), t).unwrap();
+            let t = Settings::load(&d).theme;
+            (t.side, t.side_peek, t.home_blocks.join(" "))
+        };
+        let old = r#"{"version":13,"theme":{"side":true,"home_blocks":["search","bookmarks","news","patches"]}}"#;
+        assert_eq!(read(old), (false, true, "search today bookmarks games recent news".into()));
+        assert_eq!(read(r#"{"version":13,"theme":{"side":true,"home_blocks":["news"]}}"#).2, "news");
+        // Скошенные углы стояли сами, прямые человек выбирал. Скрытые игры не возвращаются вместе с новым блоком.
+        let form = |t: &str| {
+            std::fs::write(d.join("settings.json"), t).unwrap();
+            Settings::load(&d).theme.corners
+        };
+        assert_eq!(form(r#"{"version":14,"theme":{"corners":"cut"}}"#), "round");
+        assert_eq!(form(r#"{"version":14,"theme":{"corners":"square"}}"#), "square");
+        assert_eq!(form(r#"{"version":15,"theme":{"corners":"cut"}}"#), "cut");
+        // Закреплённая заново панель остаётся закреплённой.
+        assert!(read(r#"{"version":14,"theme":{"side":true}}"#).0);
     }
 
     #[test]

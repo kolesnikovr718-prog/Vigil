@@ -2,7 +2,8 @@ if (!window.__vgChat) window.__vgChat = (() => {
   // Перевод чата Twitch. Читаем то, что уже видно на странице, поэтому вход и ключи Twitch не нужны.
   const LINE = '[data-a-target="chat-line-message"]', BODY = '[data-a-target="chat-line-message-body"]';
   let gen = 0, last = 0, root = null, mo = null, poll = 0, timer = 0, out = [], said = '';
-  let ids = new WeakMap(), wait = new Map();
+  let ids = new WeakMap(), wait = new Map(), skin = { bg: '#0d0c14', text: '#ffffff', accent: '#d3a94f' };
+  const paint = d => { d.style.cssText = `margin:3px 0 4px;padding:3px 9px;border-radius:7px;background:${skin.accent}1f;box-shadow:inset 2px 0 0 ${skin.accent};overflow-wrap:anywhere;font-family:system-ui,-apple-system,"Segoe UI",sans-serif`; };
   const post = (cmd, m) => window.ipc.postMessage(JSON.stringify({ cmd, gen, ...m }));
   const state = s => { if (s !== said) post('chat.state', { state: said = s }); };
 
@@ -76,12 +77,13 @@ if (!window.__vgChat) window.__vgChat = (() => {
   const scroller = n => { for (n = n?.parentElement; n; n = n.parentElement) if (n.scrollHeight > n.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(n).overflowY)) return n; };
 
   const api = {
+    look(l) { skin = l; document.querySelectorAll('[data-vigil=chat]').forEach(paint); },
     start(g) {
       api.stop();
       gen = g; said = '';
       look();
       if (!root) state('closed');
-      poll = setInterval(look, 700);
+      poll = setInterval(() => { if (!document.hidden) look(); }, 700);
       document.addEventListener('visibilitychange', shown);
     },
     put(g, list) {
@@ -97,7 +99,7 @@ if (!window.__vgChat) window.__vgChat = (() => {
         if (bare(text).toLowerCase() === bare(w.text).toLowerCase()) continue;
         const d = document.createElement('div');
         d.dataset.vigil = 'chat'; d.dir = 'auto'; d.title = 'Перевод Vigil';
-        d.style.cssText = 'margin:2px 0 3px;padding:0 0 0 8px;border-left:2px solid #d3a94f;overflow-wrap:anywhere';
+        paint(d);
         d.append(build(text, w.keep));
         w.line.querySelectorAll('[data-vigil=chat]').forEach(e => e.remove());
         (w.line.querySelector('.chat-line__no-background') || body.parentElement).append(d);

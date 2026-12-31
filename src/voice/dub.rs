@@ -26,6 +26,10 @@ pub struct Cue {
 }
 
 const LOOKAHEAD: f64 = 75.0;
+/// Пока запаса хватает на столько секунд, неполную порцию не начинаем.
+const ENOUGH: f64 = 35.0;
+/// Сколько фраз переводить за раз.
+const BATCH: usize = 6;
 const MAX_SENTENCE: f64 = 8.0;
 const MAX_CHARS: usize = 170;
 
@@ -164,12 +168,17 @@ impl Drop for Dub {
 }
 
 /// Ближайшие неготовые фразы. Сначала поменьше, чтобы первая заговорила быстрее.
+/// Когда запас уже есть, фразы копятся до полной порции: иначе каждая уходила бы отдельным запросом,
+/// облако получало бы ради неё всю инструкцию заново, а видеокарта не успевала бы отдохнуть.
 fn next_batch(cues: &[Cue], c: &Clock) -> Vec<usize> {
     let from = cues.partition_point(|x| x.end < c.at + 0.2);
     let ahead: Vec<usize> =
         (from..cues.len()).take_while(|&i| cues[i].start < c.at + LOOKAHEAD).filter(|i| !c.done.contains(i)).collect();
-    let urgent = ahead.first().is_some_and(|&i| cues[i].start < c.at + 8.0);
-    ahead.into_iter().take(if urgent { 2 } else { 6 }).collect()
+    let Some(first) = ahead.first().map(|&i| cues[i].start - c.at) else { return ahead };
+    if first > ENOUGH && ahead.len() < BATCH {
+        return vec![];
+    }
+    ahead.into_iter().take(if first < 8.0 { 2 } else { BATCH }).collect()
 }
 
 fn work(ai: &Ai, cues: &[Cue], s: &Shared, emit: impl Fn(Value)) {
@@ -354,6 +363,28 @@ mod tests {
         assert!(next_batch(&cues, &c).is_empty());
         c.at = 3.0;
         assert_eq!(next_batch(&cues, &c)[0], 0);
+    }
+
+    #[test]
+    fn full_reserve_is_topped_up_in_whole_batches() {
+        let cues: Vec<Cue> = (0..100).map(|i| Cue { start: i as f64 * 5.0, end: i as f64 * 5.0 + 4.0, text: "x".into(), who: 0 }).collect();
+        let mut c = Clock { at: 0.0, done: HashSet::new(), epoch: 0 };
+        let mut sizes = vec![];
+        // Видео идёт до конца, готовится всё сразу, как только попросят.
+        while c.at < 500.0 {
+            loop {
+                let b = next_batch(&cues, &c);
+                if b.is_empty() {
+                    break;
+                }
+                sizes.push(b.len());
+                c.done.extend(b);
+            }
+            assert!(cues.iter().enumerate().all(|(i, x)| x.start < c.at || x.start > c.at + ENOUGH || c.done.contains(&i)), "{}", c.at);
+            c.at += 0.5;
+        }
+        assert_eq!(c.done.len(), 100, "последние фразы тоже переводятся");
+        assert!(sizes.len() <= 22, "{sizes:?}");
     }
 
     fn slow_ai() -> Arc<Ai> {

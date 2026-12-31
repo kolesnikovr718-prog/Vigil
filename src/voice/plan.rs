@@ -11,12 +11,15 @@ pub struct Plan {
     pub parallel: usize,
     /// Модель речи: fast | balanced | best
     pub quality: String,
+    /// Модель перевода: fast | balanced | best
+    pub mt: String,
     pub gpu: bool,
     /// Экономный режим хотел маленькую модель речи, но она не скачана.
     pub no_small: bool,
 }
 
-/// Места на один перевод: вопрос, подсказки словаря и ответ.
+/// Место под вопрос, подсказки словаря и ответ. Оно общее для всех одновременных переводов (`-kvu`):
+/// отдельные 4096 на каждый удваивали память, а обычная фраза занимает из них меньше десятой части.
 const CONTEXT: usize = 4096;
 
 impl Plan {
@@ -24,8 +27,8 @@ impl Plan {
         let (threads, parallel) = match preset {
             "eco" => ((cores / 4).clamp(1, 4), 1),
             "fast" => ((cores * 3 / 4).clamp(2, 12), 2),
-            // Так Vigil запускал движки до версии 0.8.
-            _ => ((cores / 2).clamp(2, 8), 2),
+            // Движков два, речь и перевод: по половине ядер на каждый вместе занимали компьютер целиком.
+            _ => ((cores * 3 / 8).clamp(2, 6), 2),
         };
         let small = preset == "eco" && v.stt_quality != "fast";
         Self {
@@ -33,17 +36,18 @@ impl Plan {
             threads,
             parallel,
             quality: if small && has_small { "fast".into() } else { v.stt_quality.clone() },
+            mt: v.mt_quality.clone(),
             gpu: v.use_gpu,
             no_small: small && !has_small,
         }
     }
 
     pub fn context(&self) -> usize {
-        CONTEXT * self.parallel
+        CONTEXT
     }
 
     pub fn json(&self) -> Value {
-        json!({"preset": self.preset, "threads": self.threads, "parallel": self.parallel, "quality": self.quality, "gpu": self.gpu, "no_small": self.no_small})
+        json!({"preset": self.preset, "threads": self.threads, "parallel": self.parallel, "quality": self.quality, "mt": self.mt, "gpu": self.gpu, "no_small": self.no_small})
     }
 }
 
@@ -82,11 +86,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn balanced_starts_engines_as_before() {
+    fn balanced_leaves_room_for_the_rest_of_the_computer() {
         let v = Voice::default();
-        for (cores, threads) in [(2, 2), (8, 4), (16, 8), (32, 8)] {
+        for (cores, threads) in [(2, 2), (8, 3), (16, 6), (32, 6)] {
             let p = Plan::new(&v, "balanced", cores, true);
-            assert_eq!((p.threads, p.parallel, p.context(), p.quality.as_str(), p.gpu), (threads, 2, 8192, "balanced", true));
+            assert_eq!((p.threads, p.parallel, p.context(), p.quality.as_str(), p.gpu), (threads, 2, 4096, "balanced", true));
         }
     }
 

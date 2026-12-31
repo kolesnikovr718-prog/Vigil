@@ -46,11 +46,16 @@ pub fn run(pid: u32, stop: &AtomicBool, mut sink: impl FnMut(&[f32])) -> Result<
     Ok(())
 }
 
-/// Вне Windows звук берётся из файла `VIGIL_TEST_PCM` (f32, 16 кГц, моно): только для разработки.
+/// В macOS звук отдаёт система, а для разработки он берётся из файла `VIGIL_TEST_PCM` (f32, 16 кГц, моно).
 #[cfg(not(windows))]
-pub fn run(_: u32, stop: &AtomicBool, mut sink: impl FnMut(&[f32])) -> Result<(), String> {
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub fn run(pid: u32, stop: &AtomicBool, mut sink: impl FnMut(&[f32])) -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    let path = std::env::var("VIGIL_TEST_PCM").map_err(|_| "захват звука работает только в Windows")?;
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("VIGIL_TEST_PCM").is_none() {
+        return crate::platform::capture(pid, stop, sink);
+    }
+    let path = std::env::var("VIGIL_TEST_PCM").map_err(|_| "захват звука работает только в Windows и macOS")?;
     let raw = std::fs::read(path).map_err(|e| e.to_string())?;
     let pcm: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
     for c in pcm.chunks(1600) {

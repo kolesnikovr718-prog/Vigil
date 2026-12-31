@@ -25,11 +25,50 @@ function list() {
     ...errors.map(e => h('p.note', {}, e, '. Показано сохранённое.')), at > 0 && h('p.muted', {}, `Обновлено ${ago(at)}`));
 }
 const whys = p => [...new Set(p.mine.flatMap(m => m.why))];
+/** Было и стало: «from 12 to 10», «12 → 10», «с 12 до 10» видно с первого взгляда. Слова патча остаются как есть. */
+function shine(t) {
+  const out = [], re = /(\d[\d.,/%]*(?:\s?(?:s|sec|с|сек)\b)?)(\s*(?:to|до|→|->|=>|>>>)\s*)([+-]?\d[\d.,/%]*)/gi;
+  let at = 0;
+  for (const m of t.matchAll(re)) { out.push(t.slice(at, m.index), h('span.was', {}, m[1]), m[2], h('b.turned', {}, m[3])); at = m.index + m[0].length; }
+  return [...out, t.slice(at)].filter(Boolean);
+}
+/** Весы патча: чего больше, усилений или ослаблений. */
+const scale = p => h('div.scale', { role: 'img', 'aria-label': `Усилений: ${p.buffs}, ослаблений: ${p.nerfs}` }, h('b.buff', {}, String(p.buffs)), h('span', {}, h('i.buff', { style: `flex-grow:${p.buffs}` }), h('i.nerf', { style: `flex-grow:${p.nerfs}` })), h('b.nerf', {}, String(p.nerfs)));
+const SIGN = { hero: 'user', weapon: 'aim', item: 'gem' };
+/** Герой, оружие или предмет: портрет, если он есть, иначе знак. */
+function portrait(n) {
+  const el = h('span.portrait.' + n.kind, {}, icon(SIGN[n.kind] || 'gem'));
+  if (n.pic) el.append(h('img', { src: n.pic, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: e => e.target.classList.add('ok'), onerror: e => e.target.remove() }));
+  return el;
+}
+/** Карточки по героям и оружию. Сначала те, у кого изменений больше; строки без имени собраны в конце. */
+function heroes(p, names) {
+  const ru = /[а-яё]/i.test(p.lines.map(l => l.text).join('').slice(0, 4000)), whose = new Map(names.map(n => [n.i, n])), all = new Map(), rest = [];
+  p.lines.forEach((l, i) => {
+    if (l.tag !== 'buff' && l.tag !== 'nerf') return;
+    const n = whose.get(i);
+    if (!n) return void rest.push(l);
+    if (!all.has(n.name)) all.set(n.name, { n, lines: [] });
+    all.get(n.name).lines.push(l);
+  });
+  if (!all.size) return null;
+  const rows = a => h('ul.shifts', {}, a.map(l => h('li.' + l.tag, {}, h('span.arrow', { title: NAMES[l.tag] }, icon(l.tag === 'buff' ? 'up' : 'down')), h('span', {}, shine(l.text)))));
+  const card = ({ n, lines }) => {
+    const up = lines.filter(l => l.tag === 'buff').length, down = lines.length - up;
+    return h('section.herocard.' + (up > down ? 'buff' : down > up ? 'nerf' : 'change'), {}, h('header', {}, portrait(n), h('h3', { 'data-raw': '' }, ru && n.ru || n.name), h('span.sum', {}, count('buff', up), count('nerf', down))), rows(lines));
+  };
+  return h('div', {}, h('div.herocards', {}, [...all.values()].sort((a, b) => b.lines.length - a.lines.length).map(card)), rest.length > 0 && h('section.herocard.change.wide', {}, h('header', {}, h('h3', {}, 'Остальные изменения')), rows(rest)));
+}
 function open(p) {
   document.title = `${p.game}: ${p.title}`;
   const by = k => p.lines.filter(l => l.tag === k);
-  const col = k => h('section.' + k, {}, h('h2', {}, `${NAMES[k]}: ${by(k).length}`), by(k).length ? h('ul.lines', {}, by(k).map(l => h('li', {}, l.text))) : h('p.muted', {}, 'В этом патче ничего.'));
+  const col = k => h('section.' + k, {}, h('h2', {}, `${NAMES[k]}: ${by(k).length}`), by(k).length ? h('ul.lines', {}, by(k).map(l => h('li', {}, shine(l.text)))) : h('p.muted', {}, 'В этом патче ничего.'));
   const more = k => by(k).length > 0 && h('details.' + k, { open: k === 'new' }, h('summary', {}, h('span.count.' + k, {}, `${NAMES[k]}: ${by(k).length}`)), h('ul.lines', {}, by(k).map(l => h('li', {}, l.text))));
+  const both = p.buffs + p.nerfs > 0, plain = () => h('div.balance', {}, col('buff'), col('nerf')), board = both && h('div', {}, scale(p), plain());
+  if (both) vigil.call('patch.names', { value: String(p.gid), game: p.hub }).then(names => {
+    const cards = heroes(p, names);
+    if (cards && board.isConnected) board.replaceChildren(scale(p), cards);
+  }, () => {});
   const verdict = h('div'), ask = h('button.btn.main', { type: 'button' }, 'Разобрать с ИИ');
   ask.onclick = async () => {
     ask.disabled = true;
@@ -45,7 +84,7 @@ function open(p) {
   fillMain(h('p', {}, h('a', { href: '#' }, 'Все патчи')),
     h('div.head', { style: 'margin-top:.6rem' }, h('h1', {}, p.title), ask, h('button.btn', { type: 'button', onclick: () => vigil.call('page') }, 'Перевести'), h('button.btn', { type: 'button', onclick: () => vigil.call('read') }, 'Прочитать вслух')),
     h('div.meta', {}, h('span', {}, p.game), h('span', {}, ago(p.time)), h('a', { href: p.url, target: '_blank' }, 'Источник'), h('a', { href: '#full', onclick: e => { e.preventDefault(); document.getElementById('full').scrollIntoView(); } }, 'Полный текст')), verdict,
-    forMe(p), (p.buffs + p.nerfs > 0) && h('div.balance', {}, col('buff'), col('nerf')), more('new'), more('fix'), more('change'),
+    forMe(p), board, more('new'), more('fix'), more('change'),
     h('article.original', {}, h('h2', { id: 'full', style: 'margin-top:2rem' }, 'Полный текст'), p.lines.map(l => h(l.kind === 'h' ? 'h3' : l.kind, {}, l.text))));
   scrollTo({ top: 0, behavior: 'instant' });
 }

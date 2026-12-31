@@ -1,4 +1,6 @@
 //! То, что умеет только WebView2 и Windows: горячие клавиши внутри страниц, заморозка вкладок, игровой режим.
+#[cfg(target_os = "macos")]
+mod mac;
 use crate::app::UserEvent;
 use crate::shield::Shield;
 use std::sync::atomic::AtomicBool;
@@ -332,6 +334,9 @@ mod imp {
     }
 
     pub fn control_download(id: u32, what: &str) {
+        if crate::fetch::control(id, what) {
+            return;
+        }
         let op = LOADS.with(|l| l.borrow().get(&id).cloned());
         // SAFETY: операция жива, пока лежит в списке.
         if let Some(op) = op {
@@ -342,6 +347,59 @@ mod imp {
                     _ => op.Cancel(),
                 };
             }
+        }
+    }
+
+    /// Действует лимит скорости: движок его не умеет, поэтому загрузку продолжает сам Vigil с теми же cookie.
+    /// Способ запроса движок не сообщает. Если файл отдавали не по простому запросу, загрузка вернётся к движку.
+    fn take_over(n: u32, tab: u32, args: &ICoreWebView2DownloadStartingEventArgs, op: &ICoreWebView2DownloadOperation, core: &ICoreWebView2, proxy: &EventLoopProxy<UserEvent>) -> windows_core::Result<bool> {
+        // SAFETY: вызывается из обработчика в потоке окна, все объекты живы.
+        unsafe {
+            let (mut u, mut path, mut size) = (windows_core::PWSTR::null(), windows_core::PWSTR::null(), 0i64);
+            op.Uri(&mut u)?;
+            let url = take_pwstr(u);
+            if !crate::fetch::wanted(&url, "GET") {
+                return Ok(false);
+            }
+            args.ResultFilePath(&mut path)?;
+            let path = take_pwstr(path);
+            let _ = op.TotalBytesToReceive(&mut size);
+            let mut page = windows_core::PWSTR::null();
+            core.Source(&mut page)?;
+            let referer = take_pwstr(page);
+            let mut agent = windows_core::PWSTR::null();
+            core.Settings()?.cast::<ICoreWebView2Settings2>()?.UserAgent(&mut agent)?;
+            let agent = take_pwstr(agent);
+            let jar = core.cast::<ICoreWebView2_2>()?.CookieManager()?;
+            let (p, u) = (proxy.clone(), url.clone());
+            let _ = p.send_event(UserEvent::Download { id: n, tab, url: url.clone(), path: path.clone(), got: 0, total: size.max(0) as u64, state: "going" });
+            let done = GetCookiesCompletedHandler::create(Box::new(move |_, list| {
+                let mut cookies = vec![];
+                if let Some(l) = list {
+                    let mut count = 0;
+                    l.Count(&mut count)?;
+                    for i in 0..count {
+                        let c = l.GetValueAtIndex(i)?;
+                        let text = |f: &dyn Fn(*mut windows_core::PWSTR) -> windows_core::Result<()>| {
+                            let mut s = windows_core::PWSTR::null();
+                            f(&mut s).map(|_| take_pwstr(s))
+                        };
+                        let mut secure = BOOL::default();
+                        c.IsSecure(&mut secure)?;
+                        cookies.push(crate::fetch::Cookie { name: text(&|s| c.Name(s))?, value: text(&|s| c.Value(s))?, domain: text(&|s| c.Domain(s))?, path: text(&|s| c.Path(s))?, secure: secure.as_bool() });
+                    }
+                }
+                let (u2, p2, proxy) = (u.clone(), path.clone(), p.clone());
+                let order = crate::fetch::Order { url: u.clone(), path: path.clone().into(), cookies, agent: agent.clone(), referer: referer.clone(), size: size.max(0) as u64 };
+                crate::fetch::start(n, order, move |got, total, state| {
+                    let _ = proxy.send_event(UserEvent::Download { id: n, tab, url: u2.clone(), path: p2.clone(), got, total, state });
+                });
+                Ok(())
+            }));
+            // Без адреса пришли бы cookie всех сайтов: перенаправление могло бы вести на соседний домен того же сайта.
+            jar.GetCookies(windows_core::PCWSTR::null(), &done)?;
+            args.SetCancel(true)?;
+            Ok(true)
         }
     }
 
@@ -408,7 +466,7 @@ mod imp {
                         c.GetFavicon(
                             COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
                             &GetFaviconCompletedHandler::create(Box::new(move |_, s| {
-                                let png = s.map(read_all).unwrap_or_default();
+                                let png = s.map(|s| read_all(s, 300_000)).unwrap_or_default();
                                 let icon = if png.is_empty() { String::new() } else { format!("data:image/png;base64,{}", crate::encode64(&png)) };
                                 let _ = p.send_event(UserEvent::Icon(id, icon));
                                 Ok(())
@@ -419,13 +477,16 @@ mod imp {
                 );
             }
             if let Ok(c) = core.cast::<ICoreWebView2_4>() {
-                let p = proxy.clone();
+                let (p, core2) = (proxy.clone(), core.clone());
                 let _ = c.add_DownloadStarting(
                     &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                         let Some(args) = args else { return Ok(()) };
                         let op = args.DownloadOperation()?;
                         args.SetHandled(true)?; // показываем загрузки сами
                         let n = NEXT.with(|n| n.replace(n.get() + 1));
+                        if take_over(n, id, &args, &op, &core2, &p).unwrap_or(false) {
+                            return Ok(());
+                        }
                         LOADS.with(|l| l.borrow_mut().insert(n, op.clone()));
                         let (p1, p2) = (p.clone(), p.clone());
                         let last = Cell::new(Instant::now());
@@ -469,9 +530,9 @@ mod imp {
         }
     }
 
-    fn read_all(s: windows::Win32::System::Com::IStream) -> Vec<u8> {
+    fn read_all(s: windows::Win32::System::Com::IStream, most: usize) -> Vec<u8> {
         let (mut out, mut buf) = (vec![], [0u8; 4096]);
-        while out.len() < 300_000 {
+        while out.len() < most {
             let mut n = 0u32;
             // SAFETY: буфер и счётчик живут до конца вызова.
             let r = unsafe { s.Read(buf.as_mut_ptr() as *mut _, buf.len() as u32, Some(&mut n)) };
@@ -966,6 +1027,26 @@ mod imp {
         on.as_bool()
     }
 
+    /// Снимок видимой страницы для превью вкладки.
+    pub fn shoot(w: &WebView, tab: u32, proxy: &EventLoopProxy<UserEvent>) {
+        let p = proxy.clone();
+        // SAFETY: поток в памяти держат и движок, и обработчик, который его потом читает.
+        unsafe {
+            let Some(s) = SHCreateMemStream(None) else { return };
+            let out = s.clone();
+            let _ = w.webview().CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                &s,
+                &CapturePreviewCompletedHandler::create(Box::new(move |r| {
+                    if r.is_ok() && out.Seek(0, windows::Win32::System::Com::STREAM_SEEK_SET, None).is_ok() {
+                        let _ = p.send_event(UserEvent::Shot(tab, read_all(out, 4_000_000)));
+                    }
+                    Ok(())
+                })),
+            );
+        }
+    }
+
     pub fn set_muted(w: &WebView, m: bool) {
         // SAFETY: как выше.
         unsafe {
@@ -1308,6 +1389,14 @@ mod imp {
         }
     }
 
+    /// Свободной памяти почти не осталось: дальше Windows начнёт выгружать на диск и игру.
+    pub fn tight() -> bool {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: структура нужного размера живёт до конца вызова.
+        unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() && m.ullAvailPhys < 700 << 20
+    }
+
     /// Игра забрала экран себе: окна поверх неё Windows не показывает.
     pub fn exclusive() -> bool {
         // SAFETY: функция без условий.
@@ -1535,19 +1624,28 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::*;
+    #[cfg(target_os = "macos")]
+    pub use super::mac::{capture, paper, quiet_restart, words, guard, hears, load_ended, load_started, prepare_rules, recognize, site_page, sound_pid, tight, tray, yield_cpu, control_download, devtools, find, register_browser, free_space, steam_installed, open_steam, game_running, processes, pick_exe, pick_folder, extension, speaks_russian, adopt, alert, attach, audible, shoot, clear_data, close_others, confirm, erase, measure, open_file, peak, pid, raise, set_muted, toast, Frames};
+    #[cfg(not(target_os = "macos"))]
     pub fn attach(_: &WebView, _: Option<u32>, _: Option<u32>, _: &EventLoopProxy<UserEvent>, _: &str, _: &Arc<Shield>, _: &Arc<AtomicBool>, _: bool) {}
     pub fn set_passwords(_: &WebView, _: bool) {}
     pub fn loader_version() -> String {
         String::new()
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn control_download(_: u32, _: &str) {}
     pub fn stop(w: &WebView) {
         let _ = w.evaluate_script("stop()");
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn devtools(_: &WebView) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn find(_: &WebView) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn clear_data(_: &WebView, _: bool, _: bool, _: bool) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn open_file(_: &str, _: bool) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn confirm(_: &Window, _: &str) -> bool {
         true
     }
@@ -1555,13 +1653,16 @@ mod imp {
         true
     }
     pub fn wait_copies(_: &std::path::Path, _: EventLoopProxy<UserEvent>) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn register_browser() -> Result<(), String> {
         Err("доступно только в Windows".into())
     }
     pub fn thaw(_: &WebView) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn toast(_: &Window, title: &str, text: &str, _: &EventLoopProxy<UserEvent>) {
         eprintln!("уведомление: {title} / {text}");
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn adopt(w: &WebView, to: &Window) {
         use gtk::prelude::*;
         use tao::platform::unix::WindowExtUnix;
@@ -1593,13 +1694,16 @@ mod imp {
         let _ = w.reparent(&fixed);
     }
     /// Для разработки: правдоподобные числа, чтобы проверить диспетчер и лимит памяти.
+    #[cfg(not(target_os = "macos"))]
     pub fn measure(views: &[(u32, &WebView)], _: &WebView, _: Vec<u32>, proxy: &EventLoopProxy<UserEvent>) {
         let mut v: Vec<Proc> = views.iter().map(|(id, _)| Proc { pid: 100 + id, kind: "page", tabs: vec![*id], mem: (90 + *id as u64 * 57) << 20, cpu: 0 }).collect();
         v.push(Proc { pid: 1, kind: "browser", mem: 110 << 20, ..Default::default() });
         v.push(Proc { pid: 2, kind: "gpu", mem: 240 << 20, ..Default::default() });
         let _ = proxy.send_event(UserEvent::Measured(v));
     }
+    #[cfg(not(target_os = "macos"))]
     pub struct Frames;
+    #[cfg(not(target_os = "macos"))]
     impl Frames {
         pub fn new(proxy: EventLoopProxy<UserEvent>, waiting: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
             std::thread::spawn(move || loop {
@@ -1616,6 +1720,7 @@ mod imp {
     pub fn resize(w: &Window, width: i32, height: i32) {
         w.set_inner_size(tao::dpi::PhysicalSize::new(width, height));
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn raise(w: &WebView) {
         use gtk::prelude::*;
         use wry::WebViewExtUnix;
@@ -1624,25 +1729,35 @@ mod imp {
         }
     }
     pub fn own_frame(_: &Window) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn pid(_: &WebView) -> u32 {
         0
     }
+    #[cfg(not(target_os = "macos"))]
+    pub fn shoot(_: &WebView, _: u32, _: &EventLoopProxy<UserEvent>) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn audible(_: &WebView) -> bool {
         false
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn set_muted(_: &WebView, _: bool) {}
     pub fn background(_: &WebView, _: bool) {}
+    // WebKit сам притормаживает скрытые страницы. Замораживать их нельзя: любое обращение к такой странице роняет программу.
     pub fn freeze(_: &WebView) {}
+    #[cfg(not(target_os = "macos"))]
     pub fn free_space(_: &std::path::Path) -> Option<u64> {
         std::env::var("VIGIL_TEST_FREE").ok()?.parse().ok()
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn close_others(_: std::time::Duration) -> bool {
         true
     }
     /// Для разработки: файл, куда записывается ссылка вместо запуска Steam. Нет файла — нет и клиента.
+    #[cfg(not(target_os = "macos"))]
     pub fn steam_installed() -> bool {
         std::env::var("VIGIL_TEST_STEAM").is_ok_and(|p| std::path::Path::new(&p).exists())
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn open_steam(link: &str) -> Result<(), String> {
         if !steam_installed() {
             return Err("Клиент Steam не найден".into());
@@ -1650,12 +1765,14 @@ mod imp {
         std::fs::write(std::env::var("VIGIL_TEST_STEAM").unwrap_or_default(), link).map_err(|e| e.to_string())
     }
     /// Для разработки: файл с путём «игры на весь экран».
+    #[cfg(not(target_os = "macos"))]
     pub fn game_running() -> Option<Running> {
         let path = std::fs::read_to_string(std::env::var("VIGIL_TEST_GAME").ok()?).ok()?.trim().to_string();
         let name = crate::profiles::file_name(&path).to_string();
         (!name.is_empty() && super::is_game(&name)).then_some(Running { name, path: Some(path) })
     }
     /// Для разработки: файл со списком запущенных программ, `?имя` — путь скрыт.
+    #[cfg(not(target_os = "macos"))]
     pub fn processes(names: &[String]) -> Vec<Running> {
         let list = std::env::var("VIGIL_TEST_PROCS").ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         list.lines()
@@ -1666,15 +1783,18 @@ mod imp {
             .filter(|r| names.contains(&r.name.to_lowercase()))
             .collect()
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn pick_exe() -> Option<String> {
         std::env::var("VIGIL_TEST_PICK").ok()
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn pick_folder(_: &str) -> Option<String> {
         let f = std::env::var("VIGIL_TEST_FOLDER").ok()?;
         // Файл с путём внутри: проверка меняет ответ, не перезапуская браузер.
         std::fs::read_to_string(&f).ok().map(|s| s.trim().to_string()).or(Some(f)).filter(|s| !s.is_empty())
     }
     /// Для разработки: в WebKitGTK расширений нет, их заменяет файл со списком.
+    #[cfg(not(target_os = "macos"))]
     pub fn extension(_: &WebView, ask: ExtAsk, done: ExtDone) {
         use serde_json::{json, Value};
         let Ok(f) = std::env::var("VIGIL_TEST_EXT") else { return done(Err("расширения работают только в Windows".into())) };
@@ -1733,6 +1853,7 @@ mod imp {
     pub fn escape_down() -> bool {
         false
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn speaks_russian() -> bool {
         !std::env::var("LANG").unwrap_or_default().starts_with("en")
     }
@@ -1744,9 +1865,14 @@ mod imp {
             None => Ok(()),
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    pub fn tight() -> bool {
+        false
+    }
     pub fn exclusive() -> bool {
         false
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn peak(pid: u32) -> u64 {
         let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
         let kb = s.lines().find_map(|l| l.strip_prefix("VmHWM:")).and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
@@ -1755,3 +1881,34 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// Окно без системной шапки: её рисует сам Vigil.
+pub fn frame(b: tao::window::WindowBuilder) -> tao::window::WindowBuilder {
+    #[cfg(target_os = "macos")]
+    return mac::frame(b);
+    #[cfg(not(target_os = "macos"))]
+    b.with_decorations(cfg!(windows))
+}
+
+/// Окно с вкладками. В macOS у него системные кнопки слева.
+pub fn main_frame(b: tao::window::WindowBuilder) -> tao::window::WindowBuilder {
+    #[cfg(target_os = "macos")]
+    return mac::main_frame(b);
+    #[cfg(not(target_os = "macos"))]
+    frame(b)
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::{kin, lights, lights_width, preconnect, shade};
+/// Кнопки окна в Windows рисует Vigil, места слева им не нужно.
+#[cfg(not(target_os = "macos"))]
+pub fn lights(_: &tao::window::Window, _: f64) {}
+#[cfg(not(target_os = "macos"))]
+pub fn lights_width(_: &tao::window::Window) -> f64 {
+    0.0
+}
+/// У WebView2 такой возможности нет: там заранее соединяется сама страница, когда курсор на ссылке.
+#[cfg(not(target_os = "macos"))]
+pub fn preconnect(_: &wry::WebView, _: &str) {}
+#[cfg(not(target_os = "macos"))]
+pub fn shade(_: &wry::WebView) {}

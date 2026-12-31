@@ -216,7 +216,7 @@ mod platform {
 }
 
 /// Для разработки не под Windows: вместо речи короткий тихий сигнал нужной длины.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::Who;
     use crate::voice::segment;
@@ -232,5 +232,81 @@ mod platform {
         let n = (text.chars().count() as f32 * 0.06 / rate * segment::RATE as f32) as usize;
         let pcm: Vec<f32> = (0..n).map(|i| (i as f32 * (0.1 + 0.03 * who.map_or(0, |w| w.n) as f32)).sin() * 0.05).collect();
         Ok(segment::wav(&pcm))
+    }
+}
+
+/// Голоса macOS через системную команду `say`.
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::Who;
+    use crate::voice::lang;
+    use serde_json::{json, Value};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+
+    /// «Milena              ru_RU    # Здравствуйте!» — имя и язык.
+    pub fn parse(list: &str) -> Vec<(String, &'static str)> {
+        list.lines()
+            .filter_map(|l| {
+                let (name, code) = l.split('#').next()?.trim().rsplit_once(char::is_whitespace)?;
+                Some((name.trim().to_string(), lang::normalize(code)?))
+            })
+            .collect()
+    }
+
+    fn all() -> &'static [(String, &'static str)] {
+        static ALL: OnceLock<Vec<(String, &'static str)>> = OnceLock::new();
+        ALL.get_or_init(|| {
+            let out = Command::new("/usr/bin/say").args(["-v", "?"]).output().map(|o| o.stdout).unwrap_or_default();
+            let mut v = parse(&String::from_utf8_lossy(&out));
+            // Среди английских много шуточных голосов: обычный ставим первым.
+            v.sort_by_key(|x| x.0 != "Samantha");
+            v
+        })
+    }
+
+    pub fn has_voice(l: &str) -> bool {
+        all().iter().any(|v| v.1 == l)
+    }
+    pub fn voices() -> Value {
+        all().iter().map(|(n, l)| json!({"id": n, "name": n, "lang": l})).collect()
+    }
+    pub fn synth(text: &str, l: &str, rate: f32, id: Option<&str>, _: Option<Who>) -> Result<Vec<u8>, String> {
+        let mine = all().iter().filter(|v| v.1 == l);
+        let voice = mine.clone().find(|v| Some(v.0.as_str()) == id).or_else(|| mine.clone().next()).ok_or_else(|| {
+            format!("в macOS нет голоса для языка «{}»: добавьте его в «Системные настройки → Универсальный доступ → Устный контент»", lang::get(l).map_or(l, |x| x.native))
+        })?;
+        let at = std::env::temp_dir().join(format!("vigil-say-{:016x}.wav", crate::random_u64()));
+        let run = || -> std::io::Result<Vec<u8>> {
+            let words = ((180.0 * rate) as u32).to_string();
+            let mut c = Command::new("/usr/bin/say")
+                .args(["-v", &voice.0, "-r", &words, "--file-format=WAVE", "--data-format=LEI16@22050", "-f", "-", "-o"])
+                .arg(&at)
+                .stdin(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            if let Some(mut i) = c.stdin.take() {
+                i.write_all(text.as_bytes())?;
+            }
+            c.wait()?;
+            std::fs::read(&at)
+        };
+        let r = run();
+        let _ = std::fs::remove_file(&at);
+        r.map_err(|e| format!("голос macOS не ответил: {e}"))
+    }
+
+    #[test]
+    fn reads_the_list_of_system_voices() {
+        let v = parse("Milena              ru_RU    # Привет!\nEddy (German (Germany)) de_DE    # Hallo!\nKlingon   tlh_XX  # x");
+        assert_eq!(v, [("Milena".to_string(), "ru"), ("Eddy (German (Germany))".to_string(), "de")]);
+    }
+
+    #[test]
+    fn speaks_through_the_system() {
+        let Some((_, l)) = all().first() else { return };
+        let w = synth("one two three", l, 1.0, None, None).unwrap();
+        assert!(crate::voice::dub::wav_seconds(&w).unwrap() > 0.3);
     }
 }

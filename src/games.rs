@@ -225,6 +225,27 @@ pub fn has_word(text: &str, phrase: &str) -> bool {
     false
 }
 
+/// Адрес портрета. Открытые картинки по имени есть только у Dota 2, у остальных игр страница рисует знак сама.
+pub fn picture(game: &str, kind: &str, name: &str) -> Option<String> {
+    let folder = match (game, kind) {
+        ("dota2", "hero") => "heroes",
+        ("dota2", "item") => "items",
+        _ => return None,
+    };
+    // Имена внутри игры остались со времён первой Dota.
+    const OLD: [(&str, &str); 28] = [
+        ("Anti-Mage", "antimage"), ("Shadow Fiend", "nevermore"), ("Windranger", "windrunner"), ("Zeus", "zuus"), ("Necrophos", "necrolyte"),
+        ("Queen of Pain", "queenofpain"), ("Wraith King", "skeleton_king"), ("Clockwerk", "rattletrap"), ("Nature's Prophet", "furion"),
+        ("Lifestealer", "life_stealer"), ("Doom", "doom_bringer"), ("Outworld Destroyer", "obsidian_destroyer"), ("Treant Protector", "treant"),
+        ("Io", "wisp"), ("Centaur Warrunner", "centaur"), ("Magnus", "magnataur"), ("Timbersaw", "shredder"), ("Underlord", "abyssal_underlord"),
+        ("Vengeful Spirit", "vengefulspirit"), ("Aghanim's Scepter", "ultimate_scepter"), ("Battle Fury", "bfury"), ("Manta Style", "manta"),
+        ("Daedalus", "greater_crit"), ("Divine Rapier", "rapier"), ("Boots of Travel", "travel_boots"), ("Linken's Sphere", "sphere"),
+        ("Assault Cuirass", "assault"), ("Blink Dagger", "blink"),
+    ];
+    let file = OLD.iter().find(|o| o.0 == name).map_or_else(|| name.to_lowercase().replace('\'', "").replace([' ', '-'], "_"), |o| o.1.to_string());
+    Some(format!("https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/{folder}/{file}.png"))
+}
+
 /// Определяет игру по заголовку, категории и меткам видео. Чем раньше и чаще упомянута, тем вероятнее.
 pub fn detect(topic: &str) -> Option<&'static Game> {
     let t = topic.to_lowercase();
@@ -242,6 +263,17 @@ pub fn detect(topic: &str) -> Option<&'static Game> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_have_plain_addresses() {
+        for (k, n, _) in GAMES[1].names {
+            if let Some(p) = picture("dota2", k, n) {
+                let file = p.rsplit('/').next().unwrap();
+                assert!(file.trim_end_matches(".png").chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{p}");
+            }
+        }
+        assert!(picture("cs2", "weapon", "AWP").is_none());
+    }
 
     #[test]
     fn finds_the_game() {

@@ -145,6 +145,33 @@ pub fn select(lines: &[Line], list: &[Interest], dict: Option<&Game>) -> Vec<Hit
     out
 }
 
+/// О ком или о чём строка: ближайший подзаголовок, заголовок или имя, названное в ней первым. Номера строк и имён словаря.
+pub fn about(lines: &[Line], dict: &Game) -> Vec<(usize, usize)> {
+    let terms: Vec<Vec<Vec<String>>> = dict.names.iter().map(|(_, n, also)| std::iter::once(n).chain(*also).map(|s| words(s)).collect()).collect();
+    let who = |t: &str| -> Option<usize> {
+        let w = words(t);
+        // Самое раннее упоминание, а из начавшихся вместе самое длинное.
+        (0..w.len()).find_map(|at| {
+            terms.iter().enumerate().filter(|(i, _)| dict.names[*i].0 != "mode").filter_map(|(i, all)| {
+                let n = all.iter().filter(|s| !s.is_empty() && w.len() >= at + s.len() && found(&w[at..at + s.len()], s)).map(|s| s.concat().len()).max()?;
+                Some((n, i))
+            }).max_by_key(|x| x.0).map(|x| x.1)
+        })
+    };
+    let (mut head, mut sub) = (None, None);
+    let mut out = vec![];
+    for (i, l) in lines.iter().enumerate() {
+        if l.kind == "h" {
+            (head, sub) = (who(&l.text), None);
+        } else if small_head(lines, i) {
+            sub = who(&l.text);
+        } else if let Some(n) = sub.or(head).or_else(|| who(&l.text)) {
+            out.push((i, n));
+        }
+    }
+    out
+}
+
 /// Подсказки для карточки игры: имена из словаря и общие термины.
 pub fn hints(game: &str) -> Vec<(&'static str, &'static str, String)> {
     let Some(d) = games::detect(game) else { return vec![] };
@@ -214,5 +241,17 @@ mod tests {
             v.sort_by_key(|x| x != "Lion");
             v.as_slice().join(",")
         }
+    }
+
+    #[test]
+    fn every_line_finds_its_hero() {
+        let d = games::detect("Dota 2").unwrap();
+        let l = |kind: &'static str, text: &str| Line { kind: kind.into(), tag: "".into(), text: text.into() };
+        let lines = [
+            l("h", "Axe"), l("li", "Berserker's Call cooldown reduced from 12 to 10"), l("h", "General"), l("p", "Shadow Fiend:"),
+            l("li", "Base damage increased by 2"), l("h", "Items"), l("li", "Blink Dagger cost increased from 2200 to 2250"), l("li", "Fixed a rare crash"),
+        ];
+        let got: Vec<_> = about(&lines, d).into_iter().map(|(i, n)| (i, d.names[n].1)).collect();
+        assert_eq!(got, [(1, "Axe"), (4, "Shadow Fiend"), (6, "Blink Dagger")]);
     }
 }

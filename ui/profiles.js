@@ -23,7 +23,7 @@ function editor(p, i) {
     e.preventDefault();
     x.name = text.value.trim(); x.path = path.value.trim().replace(/^"|"$/g, '');
     if (!x.name) x.name = x.path ? file(x.path).replace(/\.exe$/i, '') : 'Профиль';
-    if (x.path && !/^[a-z]:[\\/].+\.exe$/i.test(x.path)) { note.textContent = 'Нужен полный путь к файлу .exe, например C:\\Games\\game.exe'; return path.focus(); }
+    if (x.path && !(MAC ? /^\/.+/ : /^[a-z]:[\\/].+\.exe$/i).test(x.path)) { note.textContent = MAC ? 'Нужен полный путь к игре' : 'Нужен полный путь к файлу .exe, например C:\\Games\\game.exe'; return path.focus(); }
     if (OVERLAY && x.overlay?.auto && !/^https?:\/\/\S+$/.test(x.overlay.source.url)) { note.textContent = 'Для оверлея нужен адрес страницы, который начинается с https://'; return; }
     // Привязка по пути точнее старой, по имени файла.
     if (x.path) x.exe = '';

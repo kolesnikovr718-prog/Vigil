@@ -121,8 +121,6 @@ impl Live {
                         continue;
                     }
                     let mut v = shared(ai.voice());
-                    // Считается здесь, а не при озвучке: порядок фраз и сам звук есть только тут.
-                    let who = if v.speakers { room.hear(&u.pcm) } else { Who::default() };
                     // Язык определяется отдельным проходом. Когда он ясен, проход не нужен,
                     // но раз в 40 фраз проверяем снова: стример мог сменить язык.
                     let auto = v.source == "auto";
@@ -144,6 +142,9 @@ impl Live {
                                 continue;
                             }
                             last = h.text.clone();
+                            // Считается здесь, а не при озвучке: порядок фраз и сам звук есть только тут.
+                            // И только для речи: музыка не должна сойти за ещё одного человека.
+                            let who = if v.speakers { room.hear(&u.pcm) } else { Who::default() };
                             id += 1;
                             let same = h.lang.is_some() && h.lang == lang::normalize(&v.target);
                             // Оригинал показываем сразу, перевод придёт к этой же фразе.

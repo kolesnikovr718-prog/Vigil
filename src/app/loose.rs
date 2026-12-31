@@ -96,6 +96,11 @@ impl App {
         if platform::escape_down() {
             return;
         }
+        // Отпустили рядом с панелью закрепов, но мимо списка: это тоже «закрепить», а не «в своё окно».
+        if self.over_side(true) {
+            let _ = self.pin_tab(id, 0, 0);
+            return;
+        }
         let a = platform::area(&self.window);
         let (x, y) = (at.x as i32, at.y as i32);
         let inside = x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h;
@@ -134,12 +139,11 @@ impl App {
             }
             self.call_back(id);
             let back = App::backdrop(&self.settings.read().unwrap());
-            let window = WindowBuilder::new()
+            let window = platform::main_frame(WindowBuilder::new())
                 .with_title("Vigil")
                 .with_visible(false)
                 .with_theme(Some(tao::window::Theme::Dark))
                 .with_background_color(back)
-                .with_decorations(cfg!(windows))
                 .with_min_inner_size(LogicalSize::new(420.0, 300.0))
                 .build(target);
             let Ok(window) = window else {
@@ -147,6 +151,7 @@ impl App {
                 continue;
             };
             platform::own_frame(&window);
+            platform::lights(&window, 23.0 * self.scale());
             let main = platform::area(&self.window);
             let screens: Vec<Area> = self.window.available_monitors().map(|m| Area { x: m.position().x, y: m.position().y, w: m.size().width as i32, h: m.size().height as i32 }).collect();
             let size = if self.window.is_maximized() || main.w < 300 { (1200, 800) } else { (main.w * 9 / 10, main.h * 9 / 10) };
@@ -291,7 +296,7 @@ impl App {
             "tab": t.id, "title": t.title, "url": u, "icon": t.icon, "loading": t.loading, "private": t.private, "muted": t.muted,
             "back": t.view.as_ref().is_some_and(|v| v.can_go_back().unwrap_or(false)) || t.trail.back().is_some(),
             "forward": t.view.as_ref().is_some_and(|v| v.can_go_forward().unwrap_or(false)) || t.trail.ahead().is_some(),
-            "maximized": l.window.is_maximized(), "broken": t.broken,
+            "maximized": l.window.is_maximized(), "lights": platform::lights_width(&l.window) / self.scale(), "broken": t.broken,
         })
     }
 

@@ -63,6 +63,7 @@ if (!window.__vgSubs) window.__vgSubs = (() => {
   addEventListener('pagehide', release);
 
   // ---- субтитры ----
+  let skin = { bg: '#0d0c14', text: '#ffffff', accent: '#d3a94f' };
   let box = null, mode = 'text', shown = [], cueKey = '';
   function place(again) {
     if (!box) {
@@ -99,7 +100,8 @@ if (!window.__vgSubs) window.__vgSubs = (() => {
     s.dir = 'auto';
     // Только textContent: угловые скобки и прочее в репликах остаются просто текстом.
     s.textContent = text;
-    s.style.cssText = `display:inline-block;box-sizing:border-box;max-width:100%;padding:.2em .65em;background:#0d0c14e0;white-space:pre-wrap;overflow-wrap:anywhere;color:${small ? '#ece6d8' : '#fff'};font:${small ? '400 .8em' : '600 1em'}/1.32 "Segoe UI","Segoe UI Emoji",system-ui,sans-serif`;
+    // Те же цвета, углы и шрифт, что у окошек браузера. Оригинал тише перевода.
+    s.style.cssText = `display:inline-block;box-sizing:border-box;max-width:100%;padding:.24em .8em;background:${skin.bg}e6;border:1px solid ${small ? 'transparent' : skin.accent + '66'};border-radius:.5em;white-space:pre-wrap;overflow-wrap:anywhere;color:${skin.text}${small ? 'cc' : ''};font:${small ? '400 .78em' : '600 1em'}/1.35 system-ui,-apple-system,"Segoe UI","Segoe UI Emoji",sans-serif`;
     d.append(s);
     return d;
   };
@@ -118,6 +120,7 @@ if (!window.__vgSubs) window.__vgSubs = (() => {
 
   const drop = p => { clearTimeout(p.timer); shown = shown.filter(x => x !== p); };
   return {
+    look(l) { skin = l; if (box) draw(); },
     mode(m) { if (m !== mode) { mode = m; draw(); } },
     /** Реплика по времени видео: её включает и убирает дубляж. null — сейчас тишина. */
     cue(c) {

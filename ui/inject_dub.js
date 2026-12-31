@@ -141,6 +141,14 @@ if (!window.__vgDub) window.__vgDub = (() => {
     }
   }
 
+  // Пока видео стоит или вкладку не видно и не слышно, часто проверять нечего.
+  function loop() {
+    clearTimeout(timer);
+    const g = gen;
+    step();
+    if (ctx && gen === g) timer = setTimeout(loop, video()?.paused ? 250 : 50);
+  }
+
   const api = {
     async probe(g, target) {
       api.stop();
@@ -161,9 +169,9 @@ if (!window.__vgDub) window.__vgDub = (() => {
     start(opts, list) {
       Object.assign(o, opts); cues = list;
       if (!ctx) { ctx = new AudioContext(); gain = ctx.createGain(); gain.connect(ctx.destination); }
-      clearInterval(timer);
+      clearTimeout(timer);
       step.last = video()?.currentTime || 0; now = -1;
-      timer = setInterval(step, 40);
+      loop();
     },
     opt(x) { Object.assign(o, x); },
     put(c) {
@@ -171,7 +179,7 @@ if (!window.__vgDub) window.__vgDub = (() => {
       clips.set(c.i, c);
     },
     flush() { quiet(); clips.clear(); now = -1; },
-    stop() { gen = 0; clearInterval(watch); clearInterval(timer); timer = null; quiet(); clips.clear(); dropped = []; cues = []; ctx?.close(); ctx = null; window.__vgSubs?.end(); },
+    stop() { gen = 0; clearInterval(watch); clearTimeout(timer); timer = null; quiet(); clips.clear(); dropped = []; cues = []; ctx?.close(); ctx = null; window.__vgSubs?.end(); },
   };
   return api;
 })();

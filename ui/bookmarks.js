@@ -46,7 +46,7 @@ function draw() {
   const s = q.value.trim().toLowerCase(), hits = s ? all.filter(m => m.url && (m.title + ' ' + m.url + ' ' + path(m)).toLowerCase().includes(s)) : [];
   if (form?.id && !all.some(m => m.id === form.id)) form = null;
   add.replaceChildren(...(form && !form.id ? [editor(form)] : [btn('Добавить закладку', () => edit({ link: true, parent: '' })), btn('Новая папка', () => edit({ parent: '' }))]));
-  const put = s ? (hits.length ? hits.map(m => link(m, path(m))) : [h('p.muted', {}, 'Ничего не нашлось.')]) : all.length ? branch('') : [h('p.muted', {}, 'Закладок пока нет. Добавить открытую страницу: Ctrl+D или звезда рядом с адресом.')];
+  const put = s ? (hits.length ? hits.map(m => link(m, path(m))) : [h('p.muted', {}, 'Ничего не нашлось.')]) : all.length ? branch('') : [blank('star', 'Закладок пока нет', 'Откройте страницу и нажмите звёздочку справа от адреса или добавьте адрес сами.', 'Добавить закладку', () => edit({ link: true, parent: '' }))];
   list.replaceChildren(...put.filter(Boolean));
 }
 const add = h('div.row.addmark');
@@ -57,4 +57,4 @@ vigil.listen('settings', s => {
   // Пока человек печатает, список под ним не перестраиваем.
   if (!document.activeElement?.closest('form.edit')) draw();
 });
-vigil.call('settings').then(s => { all = s.settings.general.bookmarks; draw(); vigil.painted(); });
+vigil.call('settings').then(s => { all = s.settings.general.bookmarks; draw(); if (location.hash === '#new') edit({ link: true, parent: '' }); vigil.painted(); });

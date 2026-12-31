@@ -49,7 +49,7 @@ pub fn repay(dir: &Path) -> bool {
         }
     }
     if w.history {
-        for f in ["history.json", "backup/history.json", "downloads.json", "backup/downloads.json"] {
+        for f in ["history.json", "backup/history.json", "downloads.json", "backup/downloads.json", "days.json", "backup/days.json", "played.json", "backup/played.json", "pages.db", "pages.db-journal"] {
             let _ = std::fs::remove_file(dir.join(f));
         }
     }
@@ -181,6 +181,34 @@ mod imp {
             let Some(id) = tab else { return };
             // У вкладки новая область: прежняя подписка на сведения о соединении исчезла вместе со старой.
             HEARD.with(|h| h.borrow_mut().remove(&id));
+            let p = proxy.clone();
+            let _ = core.add_NavigationCompleted(
+                &NavigationCompletedEventHandler::create(Box::new(move |core, args| {
+                    let (Some(c), Some(a)) = (core, args) else { return Ok(()) };
+                    let mut ok = windows_core::BOOL(0);
+                    a.IsSuccess(&mut ok)?;
+                    let mut s = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    a.WebErrorStatus(&mut s)?;
+                    if ok.as_bool() {
+                        return Ok(());
+                    }
+                    // О сертификатах движок рассказывает сам: там есть подробности и осознанный обход.
+                    let why = match s {
+                        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => "offline",
+                        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => "dns",
+                        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "timeout",
+                        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE => "refused",
+                        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => "lost",
+                        COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE | COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED => "bad",
+                        _ => return Ok(()),
+                    };
+                    let mut u = PWSTR::null();
+                    c.Source(&mut u)?;
+                    let _ = p.send_event(UserEvent::Failed(id, take_pwstr(u), why));
+                    Ok(())
+                })),
+                &mut token,
+            );
             let p = proxy.clone();
             let _ = core.add_PermissionRequested(
                 &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
@@ -350,7 +378,7 @@ mod imp {
 }
 
 /// Для разработки: просьбы и падения приходят от WebKitGTK.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::*;
     use std::cell::{Cell, RefCell};
@@ -409,6 +437,27 @@ mod imp {
     pub fn restart() {}
     pub fn tray(_: &Window, on: bool, _: &EventLoopProxy<UserEvent>) {
         eprintln!("трей: {on}");
+    }
+}
+
+/// Разрешения и сбои страниц в macOS показывает и обрабатывает сам WebKit.
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    pub fn watch(_: &WebView, _: Option<u32>, _: &EventLoopProxy<UserEvent>) {}
+    pub fn answer(_: u32, _: Option<bool>) {}
+    pub fn secure(_: &WebView, _: u32, _: &EventLoopProxy<UserEvent>) {}
+    pub fn wipe(w: &WebView, cookies: bool, cache: bool, done: Box<dyn FnOnce()>) -> bool {
+        crate::platform::erase(w, cookies, cache, done);
+        true
+    }
+    pub fn restart() {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg("--after").arg(std::process::id().to_string()).spawn();
+        }
+    }
+    pub fn tray(_: &Window, on: bool, proxy: &EventLoopProxy<UserEvent>) {
+        crate::platform::tray(on, proxy);
     }
 }
 

@@ -9,7 +9,7 @@ function draw() {
   const list = data.items.filter(i => !only || (only === '*' ? i.patch : i.source === only));
   box.replaceChildren(
     ...(data.errors || []).map(e => h('p.note', {}, e)),
-    list.length ? h('div.items', {}, list.map(i => h('a.item' + (i.image ? '' : '.bare'), { href: i.url }, h('h3', {}, i.title), i.image && img(i.image), h('p', {}, i.text),
+    list.length ? h('div.items', {}, list.map(i => h('a.item' + (i.image ? '' : '.bare'), { href: i.url }, h('h3', { 'data-raw': '' }, i.title), i.image && img(i.image), h('p', { 'data-raw': '' }, i.text),
       h('div.meta', {}, h('span', {}, i.source), h('span', {}, ago(i.time)), i.patch && h('span.tag', {}, 'патч')))))
       : h('p.muted', {}, 'Новостей нет. Проверьте интернет и список лент в настройках.'));
 }

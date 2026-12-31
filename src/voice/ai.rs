@@ -24,6 +24,8 @@ pub struct Heard {
 }
 
 const CACHE_MAX: usize = 8000;
+/// Строки длиннее этого переводим по одной: место у одновременных переводов общее, и двум таким вместе тесно.
+const LONG: usize = 1200;
 
 /// Имя сервера из адреса облака.
 pub fn cloud_host(v: &Voice) -> String {
@@ -130,26 +132,57 @@ impl Ai {
         Ok(ids)
     }
 
-    /// Речь -> текст.
+    /// Речь -> текст. Где голоса нет, текст пустой, а само распознавание не запускается.
     pub fn transcribe(&self, wav: &[u8], v: &Voice) -> Result<Heard, String> {
+        self.hear(wav, v, true)
+    }
+
+    /// То же без детектора голоса: для замера и прогрева, где распознать нужно в любом случае.
+    pub fn transcribe_all(&self, wav: &[u8], v: &Voice) -> Result<Heard, String> {
+        self.hear(wav, v, false)
+    }
+
+    fn hear(&self, wav: &[u8], v: &Voice, detect: bool) -> Result<Heard, String> {
         if v.stt == Where::Cloud {
             match self.transcribe_cloud(wav, v) {
                 Err(_) if self.engines.ready(Kind::Whisper, &self.engines.plan().quality) => {}
                 r => return r,
             }
         }
-        let e = self.engines.endpoint(Kind::Whisper)?;
+        // Готового движка распознавания для macOS нет, поэтому работает сама система. Свой движок, если он есть, важнее.
+        #[cfg(target_os = "macos")]
+        if !self.engines.ready(Kind::Whisper, &self.engines.plan().quality) && crate::platform::hears() {
+            // Язык она сама не определяет: чаще всего смотрят на английском.
+            let l = if v.source != "auto" { v.source.as_str() } else if v.target == "en" { "ru" } else { "en" };
+            return Ok(Heard { text: crate::platform::recognize(wav, l)?, lang: lang::normalize(l) });
+        }
         // Whisper всегда считает 30 секунд, даже для короткой фразы. Урезаем окно под её длину.
         let seconds = wav.len().saturating_sub(44) as f64 / 32_000.0;
         let window = (((seconds * 50.0) as usize + 128).div_ceil(64) * 64).clamp(384, 1500).to_string();
-        let (kind, body) = http::multipart(
-            &[("response_format", "verbose_json"), ("language", &v.source), ("temperature", "0.0"), ("audio_ctx", &window),
-                // Иначе сервер ещё раз прогоняет модель ради вероятностей языков, которые нам не нужны.
-                ("no_language_probabilities", "true"), ("token_timestamps", "false")],
-            wav,
-        );
-        let raw = http::post(&format!("{}/inference", e.base), None, &kind, &body, 60)?;
-        parse_heard(&raw, &v.source)
+        let ask = |detect: bool| {
+            let e = self.engines.endpoint(Kind::Whisper)?;
+            // Детектор мог отпасть при запуске движка, поэтому спрашиваем о нём после.
+            let detect = detect && self.engines.detects();
+            let (kind, body) = http::multipart(
+                &[("response_format", "verbose_json"), ("language", &v.source), ("temperature", "0.0"), ("audio_ctx", &window),
+                    // Иначе сервер ещё раз прогоняет модель ради вероятностей языков, которые нам не нужны.
+                    ("no_language_probabilities", "true"), ("token_timestamps", "false"), ("vad", if detect { "true" } else { "false" })],
+                wav,
+            );
+            let r = http::post(&format!("{}/inference", e.base), None, &kind, &body, 60).and_then(|raw| parse_heard(&raw, &v.source));
+            Ok::<_, String>((r, detect))
+        };
+        match ask(detect)? {
+            // Сбой детектора движок считает сбоем всей фразы. Если без него она распознаётся, больше его не зовём.
+            (Err(_), true) => {
+                let r = ask(false)?.0;
+                if r.is_ok() {
+                    self.engines.give_up_detector();
+                }
+                r
+            }
+            (r, _) => r,
+        }
     }
 
     fn transcribe_cloud(&self, wav: &[u8], v: &Voice) -> Result<Heard, String> {
@@ -185,6 +218,9 @@ impl Ai {
         let v = self.with_terms(v);
         let mut out = texts.to_vec();
         let mut todo: Vec<usize> = vec![];
+        // Повторы внутри порции: на странице одна и та же подпись стоит у каждой карточки.
+        let mut twins: Vec<(usize, usize)> = vec![];
+        let mut seen: HashMap<&str, usize> = HashMap::new();
         {
             let cache = self.cache.lock().unwrap();
             for (i, t) in texts.iter().enumerate() {
@@ -193,7 +229,13 @@ impl Ai {
                 }
                 match cache.get(&(v.target.clone(), t.clone())) {
                     Some(hit) => out[i] = hit.clone(),
-                    None => todo.push(i),
+                    None => match seen.get(t.as_str()) {
+                        Some(&first) => twins.push((i, first)),
+                        None => {
+                            seen.insert(t, i);
+                            todo.push(i);
+                        }
+                    },
                 }
             }
         }
@@ -216,6 +258,9 @@ impl Ai {
             cache.insert((v.target.clone(), texts[i].clone()), t.clone());
             out[i] = t;
         }
+        for (i, first) in twins {
+            out[i] = out[first].clone();
+        }
         Ok(out)
     }
 
@@ -225,7 +270,7 @@ impl Ai {
         if hearing && v.stt == Where::Local {
             let (me, v) = (self.clone(), v.clone());
             std::thread::spawn(move || {
-                let _ = me.transcribe(&super::segment::wav(&[0.0; 16_000]), &v);
+                let _ = me.transcribe_all(&super::segment::wav(&[0.0; 16_000]), &v);
             });
         }
         if v.mt == Where::Local {
@@ -241,6 +286,17 @@ impl Ai {
     }
 
     fn translate_local(&self, src: &[&str], v: &Voice, job: &Job) -> Result<Vec<String>, String> {
+        #[cfg(target_os = "macos")]
+        if self.engines.system() {
+            let r = {
+                let _turn = self.lanes.enter(1, job)?;
+                crate::platform::words::translate(src, &v.source, &v.target)
+            };
+            // Нет нужного языка в системе: выручает скачанная модель, если она есть.
+            if r.is_ok() || !self.engines.ready(Kind::Llama, "") {
+                return r;
+            }
+        }
         let places = self.engines.plan().parallel;
         let one = |t: &&str| -> Result<String, String> {
             // Место занимаем на одну фразу, а не на всю порцию: видео не ждёт, пока переведётся страница.
@@ -258,7 +314,7 @@ impl Ai {
             let raw = ask().or_else(|e| if e.starts_with("нет связи") || e.starts_with("ответ оборвался") { ask() } else { Err(e) })?;
             Ok(chat_text(&raw)?.trim().to_string())
         };
-        if places < 2 || src.len() < 2 {
+        if places < 2 || src.len() < 2 || src.iter().any(|t| t.chars().count() > LONG) {
             return src.iter().map(one).collect();
         }
         // Сервер держит два параллельных потока генерации, поэтому и запросов два.
@@ -603,6 +659,22 @@ mod tests {
         assert_eq!(a.translate(&src, &[]).unwrap(), want);
         assert_eq!(a.translate(&src, &[]).unwrap(), want);
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn repeats_in_one_batch_are_sent_once() {
+        let sent = Arc::new(Mutex::new(Value::Null));
+        let s2 = sent.clone();
+        let (url, _) = crate::testserver::start(move |_, body| {
+            let v: Value = serde_json::from_slice(body).unwrap();
+            let items: Value = serde_json::from_str(v["messages"][1]["content"].as_str().unwrap()).unwrap();
+            *s2.lock().unwrap() = items["items"].clone();
+            let out: Vec<String> = items["items"].as_array().unwrap().iter().map(|x| format!("П:{}", x.as_str().unwrap())).collect();
+            json!({"choices": [{"message": {"content": json!({"items": out}).to_string()}}]}).to_string()
+        });
+        let src: Vec<String> = ["Read more", "Big patch", "Read more", "42", "Read more"].map(String::from).to_vec();
+        assert_eq!(ai(&url).translate(&src, &[]).unwrap(), ["П:Read more", "П:Big patch", "П:Read more", "42", "П:Read more"]);
+        assert_eq!(*sent.lock().unwrap(), json!(["Read more", "Big patch"]));
     }
 
     #[test]

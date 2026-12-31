@@ -14,7 +14,7 @@ function flat(n) {
 }
 for (const f of fs.readdirSync(path.join(root, 'ui')).filter(f => /\.(js|html)$/.test(f))) {
   const src = fs.readFileSync(path.join(root, 'ui', f), 'utf8');
-  if (f.endsWith('.js') && f !== 'tongue.js') {
+  if (f.endsWith('.js') && !['tongue.js', 'selftest.js'].includes(f)) {
     const tree = acorn.parse(src, { ecmaVersion: 'latest' }), used = new Set();
     walk.ancestor(tree, {
       BinaryExpression(n, _, anc) { const up = anc[anc.length - 2]; if (n.operator === '+' && !(up?.type === 'BinaryExpression' && up.operator === '+')) { add(flat(n), f); (function m(y) { if (y.type === 'BinaryExpression' && y.operator === '+') { m(y.left); m(y.right); } else used.add(y); })(n); } },

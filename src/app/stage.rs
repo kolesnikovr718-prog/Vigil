@@ -1112,7 +1112,7 @@ impl App {
             self.stop_sound();
         }
         if !same {
-            self.start_sound(id, false);
+            self.start_sound(id);
         }
     }
 }

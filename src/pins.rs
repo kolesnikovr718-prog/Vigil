@@ -12,6 +12,10 @@ pub struct Pin {
     pub title: String,
     pub url: String,
     pub icon: String,
+    /// Цвет папки: 0 — без цвета.
+    pub tint: u8,
+    /// Значок папки; пусто — обычная папка.
+    pub glyph: String,
 }
 
 const MOST: usize = 300;
@@ -75,6 +79,16 @@ pub fn rename(all: &mut [Pin], id: u32, title: &str) {
     }
 }
 
+/// Цвет и значок папки.
+pub fn paint(all: &mut [Pin], id: u32, tint: Option<u8>, glyph: Option<&str>) {
+    if let Some(p) = all.iter_mut().find(|p| p.id == id && p.folder) {
+        p.tint = tint.unwrap_or(p.tint);
+        if let Some(g) = glyph {
+            p.glyph = if g == "folder" { String::new() } else { g.into() };
+        }
+    }
+}
+
 /// Папка исчезает, а то, что в ней лежало, остаётся на её месте.
 pub fn remove(all: &mut Vec<Pin>, id: u32) {
     let Some(at) = all.iter().position(|p| p.id == id) else { return };
@@ -123,6 +137,19 @@ mod tests {
         assert_eq!(look(&v), "A Нейронки -B -C D");
         remove(&mut v, f);
         assert_eq!(look(&v), "A B C D");
+    }
+
+    #[test]
+    fn only_folders_are_painted() {
+        let (mut v, f) = some();
+        let a = v[0].id;
+        paint(&mut v, f, Some(3), Some("game"));
+        paint(&mut v, a, Some(3), Some("game"));
+        let look = |id: u32| v.iter().find(|p| p.id == id).map(|p| (p.tint, p.glyph.clone())).unwrap();
+        assert_eq!((look(f), look(a)), ((3, "game".into()), (0, String::new())));
+        // Файл прежней версии без цвета и значка читается как раньше.
+        let old: Pin = serde_json::from_str(r#"{"id":1,"folder":true,"title":"A"}"#).unwrap();
+        assert_eq!((old.tint, old.glyph.as_str()), (0, ""));
     }
 
     #[test]

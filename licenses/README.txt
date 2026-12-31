@@ -37,5 +37,6 @@ WebView2Loader.dll или тот же код внутри Vigil.exe
 В поставку не входит, скачивается самим Vigil по вашей кнопке
   whisper.cpp и llama.cpp  https://github.com/ggml-org, MIT.
   Модели речи Whisper      https://huggingface.co/ggerganov/whisper.cpp, MIT.
+  Детектор голоса Silero   https://huggingface.co/ggml-org/whisper-vad, MIT.
   Модель перевода Hy-MT2   https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF, Apache-2.0.
   Списки EasyList          https://easylist.to, GPL-3.0 или CC BY-SA 3.0. Скачиваются для блокировки рекламы.

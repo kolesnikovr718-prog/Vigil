@@ -1,8 +1,9 @@
 //! Один общий HTTP-клиент на системном TLS.
 use serde_json::Value;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
@@ -60,6 +61,27 @@ fn offline(e: ureq::Error) -> String {
 
 type Resp = ureq::http::Response<ureq::Body>;
 
+/// До какого времени фоновые запросы уступают сеть открываемой странице, в миллисекундах от запуска.
+static YIELD: AtomicU64 = AtomicU64::new(0);
+/// Дольше фон не ждёт: страница может грузиться бесконечно.
+const PATIENCE: u64 = 20_000;
+
+fn clock() -> u64 {
+    static T: OnceLock<Instant> = OnceLock::new();
+    T.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Человек открывает страницу (`true`) или она загрузилась. На медленной связи новости и патчи отнимали бы у неё канал.
+pub fn give_way(on: bool) {
+    YIELD.store(if on { clock() + PATIENCE } else { 0 }, Ordering::Relaxed);
+}
+
+fn stand_aside() {
+    while clock() < YIELD.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
 /// Перенаправление увело бы ключ или данные на сервер, на который согласия не было.
 const STAY: u32 = 0;
 
@@ -72,6 +94,10 @@ fn finish(res: Result<Resp, ureq::Error>, limit: u64) -> Result<Vec<u8>, String>
         .take(limit)
         .read_to_end(&mut buf)
         .map_err(|e| format!("ответ оборвался: {e}"))?;
+    judge(code, buf)
+}
+
+fn judge(code: u16, buf: Vec<u8>) -> Result<Vec<u8>, String> {
     if (300..400).contains(&code) {
         return Err("сервер перенаправляет запрос на другой адрес: укажите его в настройках напрямую".into());
     }
@@ -82,12 +108,31 @@ fn finish(res: Result<Resp, ureq::Error>, limit: u64) -> Result<Vec<u8>, String>
 }
 
 pub fn get(url: &str, key: Option<&str>, timeout: u64) -> Result<Vec<u8>, String> {
-    let c = agent().get(url).config().timeout_global(Some(Duration::from_secs(timeout)));
+    // С ключом ходят по просьбе человека, а на этот же компьютер запросы сеть не занимают.
+    let back = key.is_none() && !url.starts_with("http://127.0.0.1");
+    if back {
+        stand_aside();
+    }
+    // Чтение тоже останавливается, поэтому ожидание прибавляется к сроку.
+    let c = agent().get(url).config().timeout_global(Some(Duration::from_secs(timeout) + if back { Duration::from_millis(PATIENCE) } else { Duration::ZERO }));
     let mut r = if key.is_some() { c.max_redirects(STAY).max_redirects_will_error(false) } else { c }.build();
     if let Some(k) = key {
         r = r.header("authorization", format!("Bearer {k}"));
     }
-    finish(r.call(), 24 << 20)
+    if !back {
+        return finish(r.call(), 24 << 20);
+    }
+    let mut res = r.call().map_err(offline)?;
+    let code = res.status().as_u16();
+    let (mut src, mut buf) = (res.body_mut().as_reader().take(24 << 20), vec![]);
+    loop {
+        stand_aside();
+        if src.by_ref().take(32 << 10).read_to_end(&mut buf).map_err(|e| format!("ответ оборвался: {e}"))? == 0 {
+            break;
+        }
+    }
+    drop(src);
+    judge(code, buf)
 }
 
 /// Ответ вместе с кодом, без перенаправлений: в адресе может быть ключ.
@@ -162,4 +207,25 @@ pub fn multipart(fields: &[(&str, &str)], wav: &[u8]) -> (String, Vec<u8>) {
     out.extend_from_slice(wav);
     out.extend(format!("\r\n--{b}--\r\n").into_bytes());
     (format!("multipart/form-data; boundary={b}"), out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_waits_for_the_page() {
+        give_way(true);
+        let t = Instant::now();
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            give_way(false);
+        });
+        stand_aside();
+        let waited = t.elapsed().as_millis();
+        assert!((250..2000).contains(&waited), "{waited}");
+        let t = Instant::now();
+        stand_aside();
+        assert!(t.elapsed().as_millis() < 50, "без открываемой страницы ждать нечего");
+    }
 }

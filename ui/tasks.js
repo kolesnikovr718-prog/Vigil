@@ -23,9 +23,9 @@ function draw(d) {
     h('p', {}, total ? `Занято ${mb(total)}` : 'Измеряю…', d.limit > 0 && `, порог без моделей перевода ${mb(d.limit * 1048576)}. `, d.over && (d.tabs.some(t => !t.busy && !t.kept && !t.hold && t.state !== 'asleep') ? 'Порог превышен, лишние вкладки засыпают по одной. ' : 'Порог превышен, но усыплять больше нечего. '), ' ', h('a', { href: '/settings.html#perf' }, d.limit > 0 ? 'Изменить порог' : 'Задать порог'), ' ', h('a', { href: '/profiles.html', style: 'margin-left:.8rem' }, 'Игровые профили')),
     h('div.meter', { role: 'img', 'aria-label': 'Распределение памяти' }, parts.map(p => h('i', { style: `width:${p[2] / full * 100}%;background:${p[1]}` }))),
     h('div.legend', {}, parts.map(p => h('span', {}, h('i', { style: `background:${p[1]}` }), `${p[0]}: ${mb(p[2])}`))),
-    ...d.spaces.map(([id, name]) => {
+    ...d.spaces.map(([id, name, tint]) => {
       const list = d.tabs.filter(t => t.space === id).sort((a, b) => (b.mem || 0) - (a.mem || 0));
-      const title = h('h2', {}, name);
+      const title = h('h2', {}, h('i.dot.c' + tint), h('span', { 'data-raw': '' }, name));
       return h('section', {}, h('div.spacehead', {}, title,
         btn('Переименовать', () => {
           const i = h('input', { value: name, maxLength: 24, 'aria-label': 'Название', onkeydown: e => { if (e.key === 'Enter') { const v = i.value; i.blur(); go('space.rename', { space: id, value: v }); } if (e.key === 'Escape') i.blur(); }, onblur: () => i.replaceWith(title) });

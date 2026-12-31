@@ -134,5 +134,67 @@ if (!window.__vgTab) Object.defineProperty(window, '__vgTab', { enumerable: fals
     if (e.composedPath().some(n => n.localName === 'a' && n.href)) window.ipc.postMessage('{"cmd":"link.bg"}');
   }, { capture: true, passive: true });
 
-  return { rest, at, low, back, shield, add, topic, warm: () => addEventListener('mouseover', warm, { passive: true, capture: true }) };
+  // ---- что играет: значок звука на вкладке и мини-плеер ----
+  const known = new Set();
+  let main = null, told = '', beat = 0, soon = 0;
+  const heard = m => !m.paused && !m.ended && m.readyState > 1 && !m.muted && m.volume > 0;
+  const long = m => m.duration > 20 || m.duration === Infinity;
+  function tell() {
+    soon = 0;
+    for (const m of known) if (m.paused && !m.isConnected && m !== main) known.delete(m);
+    const all = [...known], now = all.find(m => heard(m) && long(m)) || all.find(heard);
+    if (now && (long(now) || !main)) main = now;
+    clearTimeout(beat);
+    // Название песни или серии сменяется без событий плеера, поэтому изредка сверяемся, пока что-то играет.
+    if (now) beat = setTimeout(tell, 2500);
+    if (!main) return;
+    const s = navigator.mediaSession?.metadata;
+    const m = { cmd: 'media', on: !main.paused && !main.ended, loud: !!now, long: long(main), title: String(s?.title || document.title || '').slice(0, 160), by: String(s?.artist || '').slice(0, 100), volume: main.muted ? 0 : main.volume,
+      game: /(^|\.)twitch\.tv$/.test(location.hostname) ? (document.querySelector('[data-a-target="stream-game-link"]')?.innerText || '').slice(0, 80) : '' };
+    const key = JSON.stringify(m);
+    if (key === told || !told && !now) return;
+    told = key;
+    window.ipc.postMessage(key);
+  }
+  const later = () => { soon ||= setTimeout(tell, 120); };
+  const note2 = m => {
+    if (known.has(m)) return later();
+    known.add(m);
+    for (const e of ['playing', 'pause', 'ended', 'volumechange', 'emptied']) m.addEventListener(e, later);
+    later();
+  };
+  addEventListener('play', e => { if (e.target instanceof HTMLMediaElement) note2(e.target); }, true);
+  // Проигрыватели музыки часто не кладут свой <audio> в страницу, и событие от него сюда не дошло бы.
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = { play() { try { note2(this); } catch { } return play.apply(this, arguments); } }.play;
+  function media(what, to) {
+    if (!main) return;
+    if (what === 'toggle') main.paused ? play.call(main).catch(() => { }) : main.pause();
+    if (what === 'volume') { main.muted = to === 0; main.volume = to; }
+  }
+
+  // ---- рекламные вставки внутри роликов ----
+  let cut = null, note3 = null;
+  function skip(id, list, words) { cut = { id, list, words, kept: new Set() }; }
+  addEventListener('timeupdate', e => {
+    const v = e.target;
+    if (!cut || v.localName !== 'video' || v.paused) return;
+    const box = v.closest('#movie_player');
+    // Ролик уже другой, или идёт обычная реклама самого YouTube.
+    if (!box || box.classList.contains('ad-showing') || new URLSearchParams(location.search).get('v') !== cut.id) return;
+    const i = cut.list.findIndex(([a, b], n) => v.currentTime >= a && v.currentTime < b - .4 && !cut.kept.has(n));
+    if (i < 0) return;
+    const [a, b] = cut.list[i], c = cut;
+    v.currentTime = Math.min(b, v.duration || b);
+    note3?.remove();
+    const el = note3 = document.createElement('div'), t = document.createElement('span'), back = document.createElement('button');
+    el.style.cssText = 'position:absolute;z-index:70;left:16px;bottom:72px;display:flex;gap:12px;align-items:center;padding:9px 12px;border-radius:10px;background:rgb(18 16 24/.92);color:#eee;font:14px system-ui';
+    back.style.cssText = 'border:0;padding:4px 10px;border-radius:7px;background:#d3a94f;color:#121018;font:600 13px system-ui;cursor:pointer';
+    t.textContent = c.words[0]; back.textContent = c.words[1];
+    back.addEventListener('click', e => { e.stopPropagation(); c.kept.add(i); v.currentTime = a; el.remove(); });
+    el.append(t, back); box.append(el);
+    setTimeout(() => el.remove(), 6000);
+  }, true);
+
+  return { skip, media, rest, at, low, back, shield, add, topic, warm: () => addEventListener('mouseover', warm, { passive: true, capture: true }) };
 })() });

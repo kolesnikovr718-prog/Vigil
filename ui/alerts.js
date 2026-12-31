@@ -35,7 +35,7 @@ function draw() {
   };
   main.replaceChildren(...[h('div.head', {}, h('h1', {}, 'Уведомления')),
     notices.length ? h('div.block', {}, notices.slice(0, 20).map(n => h('a.notice', { href: n.url.replace('vigil://localhost', '') }, h('b', {}, n.title), h('span.muted', {}, ago(n.time)), h('p', {}, n.text))))
-      : h('p.muted.block', {}, 'Пока пусто. Здесь появятся новые патчи ваших игр, скидки и эфиры.'),
+      : h('div.block', {}, blank('bell', 'Уведомлений пока нет', 'Здесь появятся новые патчи ваших игр, скидки и эфиры.', 'Добавить игру', '/games.html#new')),
     ...streams(),
     h('div.head', { style: 'margin-top:2rem' }, h('h2', {}, 'Скидки в Steam'), h('label.row', { style: 'margin:0' }, h('span', {}, 'Магазин'), h('select', { style: 'width:auto', onchange: e => vigil.set('news.country', e.target.value).then(() => { S.country = e.target.value; load(); }) }, CC.map(([a, b]) => h('option', { value: a, selected: a === S.country }, b))))),
     error && h('p.note', {}, error),

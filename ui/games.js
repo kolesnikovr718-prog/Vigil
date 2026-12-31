@@ -2,7 +2,7 @@
 const main = document.getElementById('main');
 const btn = (t, f, cls = '') => h('button.btn' + cls, { type: 'button', onclick: f }, t);
 const KIND = { hero: 'Герой', class: 'Класс', weapon: 'Оружие', item: 'Предмет', mode: 'Режим или карта', term: 'Свой термин' };
-let D, error = '', note = null, hints = {}, adding = false, lib = null, typed = {};
+let D, error = '', note = null, hints = {}, adding = location.hash === '#new', lib = null, typed = {};
 const run = p => p.then(d => { error = ''; if (d?.games) D = d; draw(); return d; }, e => { error = e.message; draw(); });
 const update = (id, to) => run(vigil.call('game.update', { value: id, to }));
 const run2 = (cmd, a) => vigil.call(cmd, a).catch(e => { error = e.message; draw(); });
@@ -69,13 +69,32 @@ const STATE = {
   ok: () => '',
 };
 const count = (k, n, t) => n > 0 && h('span.count.' + k, { title: t }, String(n));
+const pic = (u, cls = '', next) => h('img' + cls, { src: u, alt: '', decoding: 'async', referrerpolicy: 'no-referrer', onload: e => e.target.classList.add('ok'), onerror: e => next ? e.target.replaceWith(next()) : e.target.remove() });
+const art = (app, file) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${app}/${file}.jpg`;
+const plain = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+let patches = [], air = { names: [], state: {}, games: {} }, offers = [], tuned = false;
+/** Обложка во всю ширину. Перерисовка страницы её не перезагружает. */
+let hero = { key: '' };
+function heroArt(g) {
+  if (hero.key !== g.id + g.steam) hero = { key: g.id + g.steam, el: g.steam ? pic(art(g.steam, 'library_hero'), '', () => hero.el = pic(art(g.steam, 'header'), '.low')) : null };
+  return hero.el;
+}
+const fact = (ic, name, value, href, cls = '') => h((href ? 'a' : 'div') + '.fact' + cls, href ? { href } : {}, icon(ic), h('small', {}, name), h('b', { title: value }, value));
+function facts(g) {
+  const a = g.stats, p = g.status.last, t = a?.trophies, live = air.names.filter(n => air.state[n]?.live && plain(air.games?.[n] || '') === plain(g.name));
+  const sale = g.steam && offers.find(n => n.url.includes(`/app/${g.steam}/`));
+  return h('div.facts', {}, a?.minutes != null ? fact('clock', 'Время в игре', a.minutes ? hours(a.minutes) : 'Ещё не играли') : g.steam && !D.steam.signed && fact('clock', 'Время в игре', 'Подключить Steam', '#steam'),
+    t?.is === 'some' && fact('star', 'Достижения', `${t.done} из ${t.all}`), p && fact('bolt', 'Последний патч', ago(p.time), `/patches.html#${p.gid}`),
+    sale && fact('cart', 'Скидка в Steam', '−' + (sale.text.match(/\d+%/) || ['есть'])[0], sale.url, '.saleoff'),
+    live.length ? fact('screen', 'В эфире', live.join(', '), `https://www.twitch.tv/${live[0]}`, '.onair') : g.steam && fact('screen', 'Смотреть эфиры', 'Twitch', `https://www.twitch.tv/directory/category/${encodeURIComponent(g.name.toLowerCase().replace(/['’:.]/g, '').replace(/\s+/g, '-'))}`));
+}
 function patchBlock(g) {
-  const s = g.status, p = s.last;
-  return h('section', {}, h('h2', {}, 'Последний патч'),
-    p && h('a.patchrow.last', { href: `/patches.html#${p.gid}` }, h('b', {}, p.title), h('span', {}, g.interests.length ? (p.mine.length ? `Для вас изменений: ${p.mine.length}` : 'Ваших интересов не касается') : ''),
-      h('span.sum', {}, count('buff', p.buffs, 'усилений'), count('nerf', p.nerfs, 'ослаблений'), count('new', p.added, 'новинок'), count('fix', p.fixes, 'исправлений'), h('span', {}, ago(p.time)))),
+  const s = g.status, all = patches.filter(p => p.hub === g.id).sort((a, b) => b.time - a.time).slice(0, 5), list = all.length ? all : s.last ? [s.last] : [];
+  return h('section.tile', {}, h('h2', {}, 'Патчи'),
+    list.map(p => h('a.patchrow', { href: `/patches.html#${p.gid}` }, h('b', {}, p.title), h('span', {}, ago(p.time)),
+      h('span.sum.meta', {}, p.mine?.length > 0 && h('span.count.me', {}, `Для вас: ${p.mine.length}`), count('buff', p.buffs, 'усилений'), count('nerf', p.nerfs, 'ослаблений'), count('new', p.added, 'новинок'), count('fix', p.fixes, 'исправлений')))),
     STATE[s.state](s) && h(s.state === 'error' ? 'p.note' : 'p.muted', { role: 'status' }, STATE[s.state](s)),
-    h('p.muted', {}, s.at ? `Обновлено ${ago(s.at)}. ` : '', p && h('a', { href: `/patches.html?game=${g.id}` }, 'Все патчи игры')));
+    list.length > 0 && h('p.muted', {}, h('a', { href: `/patches.html?game=${g.id}` }, 'Все патчи игры')));
 }
 function interests(g) {
   const all = hints[g.id], save = l => update(g.id, { interests: l });
@@ -85,7 +104,7 @@ function interests(g) {
   const low = s => s.toLowerCase().trim(), hint = s => (all || []).find(x => low(x[1]) === low(s) || low(x[2]) === low(s));
   const kind = h('select', { 'aria-label': 'Вид' }, Object.entries(KIND).map(([a, b]) => h('option', { value: a, selected: a === 'term' }, b)));
   t.addEventListener('input', () => { const x = hint(t.value); if (x) kind.value = x[0]; });
-  return h('section', {}, h('h2', {}, 'Что для меня важно'),
+  return h('section.tile', {}, h('h2', {}, 'Что для меня важно'),
     h('p.muted', {}, 'Герои, классы, оружие, предметы, режимы или свои слова. Совпавшие изменения попадут в «Для меня» и в уведомления о патчах.'),
     h('div.chips.wants', {}, g.interests.map((x, i) => h('span.want', { title: KIND[x.kind] + (x.also.length ? `. Также: ${x.also.join(', ')}` : '') }, x.name, h('button', { type: 'button', 'aria-label': `Убрать ${x.name}`, onclick: () => save(g.interests.filter((_, k) => k !== i)) }, '×')))),
     h('form.pathrow.addwant', { onsubmit: e => {
@@ -116,12 +135,16 @@ async function client(g) {
 function card(g) {
   const prof = D.profiles.find(p => p[0] === g.profile), k = 'app' + g.id, f = 'feed' + g.id;
   const feed = g.source.startsWith('feed:') ? g.source.slice(5) : '', from = g.source.startsWith('steam:') ? g.source.slice(6) : '';
-  return h('article.gamecard', {}, h('div.head', {}, h('h1', {}, g.name), btn(g.pin ? 'Убрать из избранного' : 'В избранное', () => update(g.id, { pin: !g.pin }))),
-    g.steam ? h('div.row', {}, btn('Открыть в Steam', () => client(g)), h('a.btn', { href: store(g.steam), target: '_blank' }, 'Страница магазина')) : h('p.muted', {}, 'Игра не связана со Steam.'),
-    h('div.row', {}, OVERLAY && btn('Игровой оверлей', () => run2('stage.show', { on: true })), btn('Второй монитор', () => run2('stage.open', {})), h('span')),
-    stats(g), patchBlock(g), interests(g),
-    g.news && h('section', {}, h('h2', {}, 'Новости'), g.status.news.length ? h('ul.gnews', {}, g.status.news.map(n => h('li', {}, h('a', { href: n.url, target: '_blank' }, n.title), ' ', h('small.muted', {}, [n.source, ago(n.time)].filter(Boolean).join(', '))))) : h('p.muted', {}, 'Свежих новостей об игре нет.')),
-    h('section', {}, h('h2', {}, 'Настройки игры'),
+  return h('article.gamecard', {},
+    h('header.gamehero', {}, heroArt(g), h('div.herotext', {}, h('h1', { 'data-raw': '' }, g.name), h('div.herobtns', {},
+      g.steam && h('button.btn.main', { type: 'button', onclick: () => client(g) }, icon('play'), 'Открыть в Steam'), g.steam && h('a.btn', { href: store(g.steam), target: '_blank' }, icon('cart'), 'Страница магазина'),
+      h('button.btn' + (g.pin ? '.fav' : ''), { type: 'button', 'aria-pressed': String(g.pin), onclick: () => update(g.id, { pin: !g.pin }) }, icon('star'), g.pin ? 'В избранном' : 'В избранное'),
+      OVERLAY && btn('Игровой оверлей', () => run2('stage.show', { on: true })), btn('Второй монитор', () => run2('stage.open', {}))))),
+    facts(g),
+    h('div.gamecols', {}, h('div', {}, patchBlock(g),
+      g.news && h('section.tile', {}, h('h2', {}, 'Новости'), g.status.news.length ? h('ul.gnews', {}, g.status.news.map(n => h('li', {}, h('a', { href: n.url, target: '_blank' }, n.title), ' ', h('small.muted', {}, [n.source, ago(n.time)].filter(Boolean).join(', '))))) : h('p.muted', {}, 'Свежих новостей об игре нет.'))),
+      h('div', {}, interests(g))),
+    h('details', { open: tuned, ontoggle: e => { tuned = e.target.open; } }, h('summary', {}, icon('gear'), 'Настройки игры', icon('chevron')), stats(g),
       flip('Следить за патчами', D.notify ? 'О новом патче придёт одно уведомление' : 'Уведомления о патчах выключены в настройках', g.patches, v => update(g.id, { patches: v })),
       flip('Следить за новостями', 'Новости игры в Steam и упоминания в ваших лентах', g.news, v => update(g.id, { news: v })),
       h('div.opt', {}, h('span', {}, 'Профиль производительности', h('small', {}, prof ? (D.active === g.profile ? 'Действует сейчас' : 'Что делать с вкладками и переводом во время игры') : 'Не выбран')), h('div.pathrow', {}, h('select', { 'aria-label': 'Профиль производительности', onchange: e => e.target.value === '+' ? location.assign(`/profiles.html#new=${g.id}`) : update(g.id, { profile: e.target.value }) },
@@ -173,24 +196,34 @@ function libList() {
 }
 
 // ---------- страница ----------
+// Картинки списка живут между перерисовками, иначе они мигали бы от каждого щелчка.
+const thumbs = new Map();
+function thumb(g) {
+  const key = g.id + g.steam;
+  if (!thumbs.has(key)) thumbs.set(key, h('span.thumb', {}, g.steam && pic(art(g.steam, 'header'))));
+  return thumbs.get(key);
+}
 function draw() {
   const at = document.activeElement?.dataset?.k, pos = at && document.activeElement.selectionStart;
   const hash = location.hash.slice(1), steam = hash === 'steam';
   const order = [...D.games].sort((a, b) => b.pin - a.pin || a.name.localeCompare(b.name, 'ru'));
   const g = steam ? null : order.find(x => x.id === hash) || order[0];
-  const row = x => h('a' + (x.id === g?.id ? '.on' : ''), { href: '#' + x.id, 'aria-current': x.id === g?.id ? 'page' : 'false' }, h('span', {}, x.name), x.status.last?.mine.length > 0 && h('span.count.new', { title: 'Изменений для вас в последнем патче' }, String(x.status.last.mine.length)));
+  const row = x => h('a' + (x.id === g?.id ? '.on' : ''), { href: '#' + x.id, 'aria-current': x.id === g?.id ? 'page' : 'false' }, thumb(x), h('span.gname', { 'data-raw': '' }, x.name), x.status.last?.mine.length > 0 && h('span.count.new', { title: 'Изменений для вас в последнем патче' }, String(x.status.last.mine.length)));
   const pins = order.filter(x => x.pin), rest = order.filter(x => !x.pin);
   main.replaceChildren(h('div.hub', {},
     h('nav.gamelist', { 'aria-label': 'Игры' }, btn('Добавить игру', () => { adding = !adding; note = null; draw(); }, '.main'),
       pins.length > 0 && h('h3', {}, 'Избранное'), pins.map(row), rest.length > 0 && pins.length > 0 && h('h3', {}, 'Остальные'), rest.map(row),
       h('a.steamlink' + (steam ? '.on' : ''), { href: '#steam' }, 'Библиотека Steam'), D.games.length > 0 && btn('Обновить всё', () => run(vigil.call('hub', { force: true })))),
     h('div', {}, error && h('p.note', { role: 'alert' }, error), note && doubt(), adding && !note && form(),
-      steam ? steamBlock() : g ? card(g) : !adding && h('div', {}, h('h1', {}, 'Игры'), h('p.muted', {}, 'Список пуст. Добавьте игру, и здесь появятся её патчи, новости и настройки.')))));
+      steam ? steamBlock() : g ? card(g) : !adding && h('div', {}, h('h1', {}, 'Игры'), blank('game', 'Игр пока нет', 'Добавьте игру, и здесь появятся её патчи, новости и настройки.', 'Добавить игру', () => { adding = true; draw(); })))));
   document.title = steam ? 'Библиотека Steam' : g ? g.name : 'Игры';
   if (at) { const e = document.querySelector(`[data-k="${at}"]`); e?.focus({ preventScroll: true }); try { e?.setSelectionRange(pos, pos); } catch { } }
 }
 const load = () => vigil.call('hub').then(d => { D = d; draw(); });
+/** Патчи, эфиры и скидки приходят отдельно и дополняют страницу. */
+const extra = () => Promise.all([vigil.call('patches').then(d => { patches = d.items; }), vigil.call('air').then(a => { air = a; }), vigil.call('notices').then(l => { offers = l.filter(n => n.kind === 'sale' && Date.now() / 1000 - n.time < 3 * 86400); })].map(p => p.catch(() => {}))).then(() => { if (D) draw(); });
 addEventListener('hashchange', () => { error = ''; draw(); scrollTo({ top: 0, behavior: 'instant' }); });
 vigil.listen('hub', d => { D = d; if (lib && !D.steam.count) lib = null; draw(); });
-for (const e of ['patches', 'profiles', 'news']) vigil.listen(e, () => load());
-load().then(() => vigil.painted());
+for (const e of ['patches', 'profiles', 'news']) vigil.listen(e, d => { if (e === 'patches') patches = d.items; load(); });
+vigil.listen('onair', () => extra());
+load().then(() => { vigil.painted(); extra(); });

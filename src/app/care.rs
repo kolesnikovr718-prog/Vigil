@@ -11,6 +11,17 @@ pub(super) struct Plea {
     kind: &'static str,
 }
 
+/// Неудачный переход.
+pub(super) struct Fail {
+    url: String,
+    /// offline | dns | refused | timeout | lost | cert | bad
+    why: &'static str,
+    /// Что было открыто до него.
+    was: String,
+    /// Идёт новая попытка.
+    again: bool,
+}
+
 /// Что сейчас показывает карточка.
 #[derive(Clone, PartialEq)]
 pub(super) enum Card {
@@ -22,6 +33,10 @@ pub(super) enum Card {
     Hung,
     /// Процесс страницы упал.
     Gone,
+    /// Страница не открылась.
+    Fail,
+    /// Настройка левой панели.
+    Side,
 }
 
 /// Через сколько после «Подождать» снова спросить о зависшей странице.
@@ -45,12 +60,20 @@ impl App {
     pub(super) fn card_bounds(&self) -> Rect {
         let id = self.card_tab();
         let r = self.bounds(From::Tab(id));
-        if self.card_now == Some(Card::Gone) {
+        if matches!(self.card_now, Some(Card::Gone | Card::Fail)) {
             return r;
         }
         let k = self.loose_window(id).unwrap_or(&self.window).scale_factor();
         let (p, s): (LogicalPosition<f64>, LogicalSize<f64>) = (r.position.to_logical(k), r.size.to_logical(k));
         let (w, h) = self.card_size;
+        if self.card_now == Some(Card::Side) {
+            let all: LogicalSize<f64> = self.window.inner_size().to_logical(k);
+            let (x, y) = self.card_at;
+            return Rect {
+                position: LogicalPosition::new(x.min(all.width - w - 8.0).max(8.0), y.min(all.height - h - 8.0).max(p.y + 8.0)).into(),
+                size: LogicalSize::new(w.min(all.width - 16.0).max(1.0), h.min(s.height - 16.0).max(1.0)).into(),
+            };
+        }
         Rect { position: LogicalPosition::new(p.x + 12.0, p.y + 8.0).into(), size: LogicalSize::new(w.min(s.width - 24.0).max(1.0), h.min(s.height - 16.0).max(1.0)).into() }
     }
 
@@ -65,7 +88,37 @@ impl App {
             platform::adopt(v, to);
         }
         // Показывается, когда страница карточки сообщит свой размер.
-        self.push(&self.card, "card", &self.card_state());
+        let mut state = self.card_state();
+        if self.tuning() {
+            state["fresh"] = json!(true);
+        }
+        self.push(&self.card, "card", &state);
+    }
+
+    /// Открыто ли окошко настройки левой панели: пока оно открыто, панель не прячется.
+    pub(super) fn tuning(&self) -> bool {
+        self.card_now == Some(Card::Side)
+    }
+
+    /// Открывает окошко настройки левой панели или закрывает его.
+    pub(super) fn tune_side(&mut self) {
+        if self.tuning() {
+            self.hide_card();
+            return self.card_check();
+        }
+        if self.side_width() == 0.0 && !self.floats() || self.card_now.is_some() {
+            return;
+        }
+        // Правее самой широкой панели, если хватает места: окошко не закрывает то, что настраивают.
+        self.card_at = (520.0 * self.scale(), 150.0 * self.scale());
+        self.peek_side(true);
+        self.show_card(Card::Side, None);
+    }
+
+    pub(super) fn tuned(&self) {
+        if self.tuning() {
+            self.push(&self.card, "card", &self.card_state());
+        }
     }
 
     pub(super) fn hide_card(&mut self) {
@@ -99,6 +152,7 @@ impl App {
             let Some(t) = self.tab(*id) else { continue };
             let c = match t.broken {
                 "gone" => Card::Gone,
+                "fail" => Card::Fail,
                 "hung" if t.patience.is_none_or(|p| p.elapsed() > PATIENCE) => Card::Hung,
                 _ => match self.pleas.iter().find(|p| p.tab == *id) {
                     Some(p) => Card::Plea(p.id),
@@ -112,10 +166,18 @@ impl App {
             }
             return;
         }
-        self.hide_card();
+        if !self.tuning() {
+            self.hide_card();
+        }
     }
 
     pub(super) fn card_state(&self) -> Value {
+        if self.tuning() {
+            let t = &self.settings.read().unwrap().theme;
+            let size: LogicalSize<f64> = self.window.inner_size().to_logical(self.window.scale_factor());
+            let k = self.scale();
+            return json!({"mode": "tune", "size": t.side_size.clamp(150, 480), "wide": t.side_wide || !t.side, "side": t.side, "grip": t.side_grip.clamp(10, 90), "w": size.width / k, "h": size.height / k});
+        }
         let id = self.card_tab();
         let Some(t) = self.tab(id) else { return Value::Null };
         let site = origin(&t.url).unwrap_or_default();
@@ -123,10 +185,15 @@ impl App {
             None => Value::Null,
             Some(Card::Gone) => json!({"mode": "gone", "title": t.title, "times": t.falls}),
             Some(Card::Hung) => json!({"mode": "hung", "title": t.title}),
+            Some(Card::Fail) => match &t.fail {
+                Some(f) => json!({"mode": "fail", "why": f.why, "again": f.again, "url": f.url, "host": host(&f.url), "back": self.can_return(id)}),
+                None => Value::Null,
+            },
             Some(Card::Plea(n)) => match self.pleas.iter().find(|p| p.id == *n) {
                 Some(p) => json!({"mode": "plea", "id": p.id, "site": p.site, "kind": p.kind, "private": t.private, "other": p.site != site}),
                 None => Value::Null,
             },
+            Some(Card::Side) => Value::Null,
             Some(Card::Info) => json!({
                 "mode": "info", "site": site, "private": t.private, "security": t.security,
                 "may": self.site_rules(t.private, &site), "secure": t.url.starts_with("https://"),
@@ -147,9 +214,21 @@ impl App {
                         platform::raise(v);
                         let _ = v.set_visible(true);
                         platform::raise(v);
-                        if self.card_now == Some(Card::Info) {
+                        if matches!(self.card_now, Some(Card::Info | Card::Side)) {
                             let _ = v.focus();
                         }
+                    }
+                }
+            }
+            "card.move" => {
+                // Положение курсора берём у системы: пока окошко едет, его страница знает своё место с опозданием.
+                if let Some((x, y)) = self.cursor().filter(|_| self.tuning()) {
+                    if a["grab"] == true {
+                        let p: LogicalPosition<f64> = self.card_bounds().position.to_logical(self.window.scale_factor());
+                        self.card_grab = (x - p.x, y - p.y);
+                    } else {
+                        self.card_at = (x - self.card_grab.0, y - self.card_grab.1);
+                        self.place(From::Card);
                     }
                 }
             }
@@ -174,8 +253,16 @@ impl App {
                 }
                 "again" => self.reload(id),
                 "close" => self.close(id),
+                "back" => self.go_back(id),
+                "find" => {
+                    if let Some(h) = self.tab(id).and_then(|t| t.fail.as_ref()).map(|f| host(&f.url)) {
+                        // Точка между словами превратила бы запрос обратно в адрес.
+                        let engine = self.settings.read().unwrap().general.search.clone();
+                        self.travel(id, &url::resolve(&format!("{} ", h.trim_start_matches("www.").replace('.', " ")), &engine));
+                    }
+                }
                 "hide" => {
-                    if self.card_now == Some(Card::Info) {
+                    if matches!(self.card_now, Some(Card::Info | Card::Side)) {
                         self.hide_card();
                         self.card_check();
                     }
@@ -259,7 +346,7 @@ impl App {
     /// Страница сменилась: сведения о прежнем сайте больше не верны.
     pub(super) fn left_page(&mut self, tab: u32) {
         if let Some(t) = self.tab_mut(tab) {
-            (t.broken, t.patience) = ("", None);
+            (t.broken, t.patience, t.fail) = ("", None, None);
         }
         if self.card_now.is_some() && self.card_was == tab {
             self.hide_card();
@@ -289,7 +376,7 @@ impl App {
                     From::Loose(n) => self.loose.iter().find(|l| l.n() == n).map_or(self.active, |l| l.tab()),
                     _ => self.active,
                 };
-                if self.tab(id).is_none_or(|t| !t.url.starts_with("http") || t.broken == "gone") {
+                if self.tab(id).is_none_or(|t| !t.url.starts_with("http") || matches!(t.broken, "gone" | "fail")) {
                     return Ok(Value::Null);
                 }
                 if let Some(v) = self.view(From::Tab(id)) {
@@ -390,8 +477,70 @@ impl App {
         self.push_state();
     }
 
+    /// Страница не открылась. Прежняя, если она была, остаётся под карточкой.
+    pub(super) fn failed(&mut self, id: u32, u: &str, why: &'static str) {
+        if !u.starts_with("http") || url::is_internal(u) {
+            return;
+        }
+        let Some(t) = self.tab_mut(id) else { return };
+        t.loading = false;
+        let was = match t.fail.take() {
+            Some(f) => f.was,
+            None => t.url.clone(),
+        };
+        log::note("страница", &format!("не открылась: {why}"));
+        t.url = url::display(u);
+        t.title = host(u);
+        (t.broken, t.fail) = ("fail", Some(Fail { url: u.to_string(), why, was, again: false }));
+        // Область новой вкладки ещё за краем окна: карточке нужно, чтобы она встала на место.
+        self.painted(From::Tab(id));
+        if self.card_now == Some(Card::Fail) && self.card_was == id {
+            self.push(&self.card, "card", &self.card_state());
+        }
+        self.card_check();
+        self.push_state();
+    }
+
+    /// Есть ли куда вернуться с неоткрывшейся страницы.
+    fn can_return(&self, id: u32) -> bool {
+        let Some(t) = self.tab(id) else { return false };
+        let kept = t.fail.as_ref().is_some_and(|f| f.was != t.url && !f.was.is_empty());
+        kept && cfg!(not(windows)) || t.trail.back().is_some() || t.view.as_ref().is_some_and(|v| v.can_go_back().unwrap_or(false))
+    }
+
+    /// «Назад» с неоткрывшейся страницы. В WebKit прежняя всё ещё под карточкой, достаточно убрать карточку.
+    pub(super) fn leave_failed(&mut self, id: u32) -> bool {
+        let Some(t) = self.tab_mut(id).filter(|t| t.broken == "fail") else { return false };
+        let f = t.fail.take();
+        t.broken = "";
+        self.hide_card();
+        let mut done = false;
+        if let (Some(f), false, Some(t)) = (f, cfg!(windows), self.tab_mut(id)) {
+            let here = t.view.as_ref().and_then(|v| v.url().ok()).map(|u| url::display(&u));
+            if f.was != t.url && here.as_deref() == Some(f.was.as_str()) {
+                t.url = f.was;
+                done = true;
+            }
+        }
+        self.push_state();
+        done
+    }
+
     /// Загружает страницу заново, даже если её процесс упал или завис.
     pub(super) fn reload(&mut self, id: u32) {
+        if let Some(f) = self.tab_mut(id).filter(|t| t.view.is_some()).and_then(|t| t.fail.as_mut()) {
+            // Карточка остаётся до ответа сайта: пустая страница между попытками только мигала бы.
+            f.again = true;
+            let u = url::native(&f.url);
+            if let Some(t) = self.tab_mut(id) {
+                t.loading = true;
+            }
+            if let Some(v) = self.view(From::Tab(id)) {
+                let _ = v.load_url(&u);
+            }
+            self.push(&self.card, "card", &self.card_state());
+            return self.push_state();
+        }
         let Some(t) = self.tab(id) else { return };
         match &t.view {
             Some(v) if t.broken.is_empty() => {
@@ -457,6 +606,7 @@ impl App {
         if w.history {
             self.history.clear();
             self.forget_copies();
+            self.forget_past();
             self.closed.clear();
             self.history_dirty = true;
             self.dirty = true;
@@ -620,7 +770,7 @@ impl App {
             self.persist();
             self.air_at = Instant::now();
         }
-        Ok(json!({"names": self.settings.read().unwrap().news.streamers, "state": onair::load(&self.dir)}))
+        Ok(json!({"names": self.settings.read().unwrap().news.streamers, "state": onair::load(&self.dir), "games": self.channels}))
     }
 }
 

@@ -25,6 +25,9 @@ const TR = (() => {
         const parts = core.split(sep), done = parts.map(text);
         if (done.some((d, i) => d !== parts[i])) { out = done.join(sep); break; }
       }
+      // «Dota 2: нет связи: …»: пояснение после первого двоеточия может быть в словаре целиком.
+      const at = core.indexOf(': ');
+      if (at > 0) { const rest = core.slice(at + 2), whole = TONGUE[rest]; if (whole) out = text(core.slice(0, at)) + ': ' + whole; }
       out ??= core;
       if (memo.size > 4000) memo.clear();
       memo.set(core, out);

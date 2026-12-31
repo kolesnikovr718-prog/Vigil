@@ -19,7 +19,7 @@ use crate::shield::{host, Shield};
 use crate::watch::{self, Notice};
 use crate::store::{self, Saver};
 use crate::{digest, ext, hub, interest, marks, steam, sync};
-use crate::{assets, games, log, news, pins, platform, tongue, url};
+use crate::{assets, chime, games, log, news, pins, platform, tongue, url};
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -33,6 +33,10 @@ use tao::window::{Fullscreen, ResizeDirection, Window};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 mod care;
+mod deck;
+mod edge;
+mod memory;
+mod upkeep;
 mod extensions;
 mod loose;
 mod side;
@@ -104,6 +108,8 @@ pub enum UserEvent {
     /// Чем закончилась работа со Steam: вход или чтение библиотеки.
     Steam(Result<(), String>),
     Talk(bool),
+    /// Снимок вкладки для превью: JPEG.
+    Shot(u32, Vec<u8>),
     Title(u32, String),
     Load(u32, bool, String),
     /// Адрес сменился без загрузки страницы (так переходит YouTube).
@@ -115,6 +121,18 @@ pub enum UserEvent {
     /// Сайт хотел открыть окно без щелчка.
     PopupBlocked(u32, String),
     Icon(u32, String),
+    /// Страница не открылась: вкладка, адрес и причина.
+    Failed(u32, String, &'static str),
+    /// Пора посмотреть, у края ли курсор.
+    Edge,
+    /// Страница дорисовалась: вкладка и адрес.
+    Settled(u32, String),
+    /// Обновление: состояние, версия, пояснение, доля скачанного.
+    Update(&'static str, String, String, f64),
+    /// Проверка своих страниц: язык, широкое ли окно, страница, смотреть или только открыть.
+    Probe(&'static str, bool, &'static str, bool),
+    /// Рекламные вставки ролика.
+    Cuts(u32, String, Vec<[f64; 2]>),
     Zoom(u32, f64),
     /// Изменились кнопки «назад» и «вперёд».
     Refresh,
@@ -140,6 +158,8 @@ pub enum UserEvent {
     MoveEnded(isize),
     /// Со страницей беда: gone, hung, alive, а с движком engine.
     Broken(u32, &'static str),
+    /// Процесс с панелями Vigil упал.
+    Revive(From),
     /// Сайт просит разрешение.
     Plea { id: u32, tab: u32, url: String, kind: &'static str },
     /// Сведения о соединении страницы.
@@ -196,8 +216,10 @@ struct Tab {
     /// Закреп, которому принадлежит вкладка; 0 — обычная.
     pin: u32,
     icon: String,
-    /// "" | hung | gone
+    /// "" | hung | gone | fail
     broken: &'static str,
+    /// Страница не открылась: куда шли и почему.
+    fail: Option<care::Fail>,
     falls: u32,
     /// Когда человек решил подождать зависшую страницу.
     patience: Option<Instant>,
@@ -220,6 +242,9 @@ struct Tab {
     woken: Option<Instant>,
     /// Что не даёт ей заснуть: capture, video, form.
     hold: String,
+    /// Что на ней звучит.
+    media: Option<deck::Media>,
+    loud: bool,
     /// Порция перевода страницы в пути. Исчезает вместе с вкладкой или переходом, и работа отменяется.
     flight: Option<Flight>,
 }
@@ -267,6 +292,8 @@ struct Loaded {
 struct Space {
     id: u32,
     name: String,
+    /// Номер цвета, от 1.
+    tint: u8,
     /// Последняя открытая вкладка.
     last: u32,
 }
@@ -276,7 +303,7 @@ impl Tab {
         Self {
             id, url, title, view: None, loading: false, muted: false, frozen: false, seen: Instant::now(),
             translate: false, epoch: 0, busy: false, space: 0, private: false, asked: false,
-            pin: 0, icon: String::new(), broken: "", falls: 0, patience: None, security: Value::Null, zoom: 1.0, started: Instant::now(), touched: false, popup: None, parent: 0, hidden: None, chat: None, trail: Trail::default(), place: None, woken: None, hold: String::new(), flight: None,
+            pin: 0, icon: String::new(), broken: "", fail: None, falls: 0, patience: None, security: Value::Null, zoom: 1.0, started: Instant::now(), touched: false, popup: None, parent: 0, hidden: None, chat: None, trail: Trail::default(), place: None, woken: None, hold: String::new(), media: None, loud: false, flight: None,
         }
     }
 }
@@ -303,6 +330,7 @@ struct Session {
     tabs: Vec<SavedTab>,
     active: usize,
     spaces: Vec<String>,
+    tints: Vec<u8>,
     space: usize,
     pip_width: f64,
     maximized: bool,
@@ -445,6 +473,10 @@ pub struct App {
     spare_after: Instant,
     /// Последний размер неразвёрнутого окна.
     size: Option<(i32, i32)>,
+    /// Окно занимало весь экран, когда панели рисовались в прошлый раз.
+    whole: bool,
+    /// С какими сайтами соединение уже подготовлено.
+    warmed: HashMap<String, Instant>,
     switch: Option<Switch>,
     /// Закрытая вкладка видна, пока на её место не встанет соседняя.
     dying: Option<WebView>,
@@ -458,6 +490,32 @@ pub struct App {
     reading_tab: Option<u32>,
     video_fullscreen: bool,
     gaming: bool,
+    /// Вкладка, которой управляет мини-плеер.
+    player: u32,
+    /// Во что играют любимые стримеры, когда их последний раз смотрели.
+    channels: std::collections::BTreeMap<String, String>,
+    /// Снимки страниц для превью вкладок: только в памяти.
+    shots: Vec<(u32, String)>,
+    /// Те же снимки по адресам: для блока «Продолжить» на главной. Приватных страниц здесь нет.
+    looks: Vec<(String, String)>,
+    /// Озвучка перевода сейчас говорит.
+    talking: bool,
+    /// Цвета панелей от открытой игры.
+    tint: Value,
+    /// Витраж при запуске ещё на экране, и с какого времени.
+    splash: Option<Instant>,
+    edge: edge::Edge,
+    /// Строки подсказок адреса, которые сейчас на экране, и то, что показывает их страница.
+    omni: Vec<crate::omni::Row>,
+    omni_look: Value,
+    /// Значки сайтов, которые открывали: для подсказок. Приватных здесь нет.
+    icons: HashMap<String, String>,
+    /// Незакреплённая панель закрепов сейчас выехала.
+    peek: bool,
+    /// Вкладку перетаскивают, и с какого времени: панель выезжает ей навстречу.
+    carried: Option<Instant>,
+    /// Панель широкая, чтобы в неё было легко попасть вкладкой. Прежней она становится, уже спрятавшись.
+    roomy: bool,
     dirty: bool,
     theme_rev: u32,
     shield: Arc<Shield>,
@@ -474,6 +532,17 @@ pub struct App {
     full: Option<String>,
     /// Последняя замеченная игра: из неё можно сделать профиль.
     last_game: Option<Running>,
+    played: crate::played::Played,
+    past: Vec<memory::Past>,
+    launched: i64,
+    finder: crate::finder::Finder,
+    /// Вставки в недавних роликах.
+    cuts: Vec<(String, Vec<[f64; 2]>)>,
+    upkeep: upkeep::Upkeep,
+    /// Что нашла проверка своих страниц.
+    faults: Arc<std::sync::Mutex<Vec<Value>>>,
+    /// Когда время в игре отметили в прошлый раз и когда записали на диск.
+    played_at: (Instant, Instant),
     /// Начатый вход в Steam: вкладка и одноразовая метка.
     steam_login: Option<(u32, String)>,
     steam_busy: bool,
@@ -521,6 +590,10 @@ pub struct App {
     /// О какой вкладке карточка.
     card_was: u32,
     card_size: (f64, f64),
+    /// Куда человек поставил окошко настройки панели.
+    card_at: (f64, f64),
+    /// За какую точку окошко держат мышью.
+    card_grab: (f64, f64),
     pleas: Vec<care::Plea>,
     /// Ответы в приватных вкладках. На диск не попадают.
     private_rules: std::collections::BTreeMap<String, std::collections::BTreeMap<String, bool>>,
@@ -551,6 +624,26 @@ fn auto_scale(height: f64) -> f64 {
         h if h < 2000.0 => 1.3,
         _ => 1.5,
     }
+}
+
+/// На какой сайт человек, скорее всего, собрался: уже набранный адрес, сайт из истории или поиск.
+fn guess<'a>(typed: &str, mut past: impl Iterator<Item = &'a str>, engine: &str) -> Option<String> {
+    let t = typed.trim().to_lowercase();
+    if t.chars().count() < 2 {
+        return None;
+    }
+    let root = |u: &str| {
+        let (scheme, rest) = u.split_once("://").filter(|(s, _)| matches!(*s, "http" | "https"))?;
+        let host = rest.split(['/', '?', '#']).next().filter(|h| !h.is_empty() && !h.contains('@'))?;
+        Some(format!("{scheme}://{host}/"))
+    };
+    if !t.contains("://") && !t.contains(char::is_whitespace) {
+        let known = past.find(|u| u.split_once("://").is_some_and(|(_, r)| r.starts_with(&t) || r.strip_prefix("www.").is_some_and(|r| r.starts_with(&t))));
+        if let Some(u) = known.and_then(root) {
+            return Some(u);
+        }
+    }
+    root(&url::resolve(&t, engine))
 }
 
 /// Делит окно между его областями: x, y, ширина, высота. `side` — ширина закрепов, `panel` — переводчика.
@@ -613,6 +706,7 @@ impl App {
         let saver = Arc::new(Saver::new(dir.clone(), move |e| {
             let _ = p.send_event(UserEvent::SaveTrouble(e));
         }));
+        let channels = std::fs::read(dir.join("channels.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let (bench, note) = extensions::Bench::open(&dir);
         notes.extend(note);
         let (syncer, note) = syncing::Sync::open(&dir, settings.clone(), saver.clone());
@@ -640,6 +734,7 @@ impl App {
         let (notices, unread) = watch::stored(&dir);
         let waiting = Arc::new(AtomicBool::new(false));
         let frames = platform::Frames::new(proxy.clone(), waiting.clone());
+        let finder = crate::finder::Finder::new(&dir);
         let mut app = Self {
             window,
             #[cfg(target_os = "linux")]
@@ -678,6 +773,11 @@ impl App {
             lane: Arc::default(),
             private_off: vec![],
             gen: 0,
+            player: 0,
+            channels,
+            shots: vec![],
+            looks: vec![],
+            talking: false,
             panel_open: false,
             panel_closed_at: Instant::now(),
             slides: vec![],
@@ -686,6 +786,8 @@ impl App {
             spare: None,
             spare_after: Instant::now() + Duration::from_secs(3),
             size: None,
+            whole: false,
+            warmed: HashMap::new(),
             switch: None,
             dying: None,
             maximized: false,
@@ -694,7 +796,16 @@ impl App {
             reading: Arc::default(),
             reading_tab: None,
             video_fullscreen: false,
+            tint: Value::Null,
+            splash: None,
+            edge: edge::Edge::default(),
+            omni: vec![],
+            omni_look: Value::Null,
+            icons: HashMap::new(),
             gaming: false,
+            peek: false,
+            carried: None,
+            roomy: false,
             dirty: false,
             theme_rev: 0,
             shield,
@@ -707,6 +818,14 @@ impl App {
             choice: Choice::Auto,
             full: None,
             last_game: None,
+            played: Default::default(),
+            past: vec![],
+            launched: 0,
+            finder,
+            cuts: vec![],
+            upkeep: Default::default(),
+            faults: Default::default(),
+            played_at: (Instant::now(), Instant::now()),
             steam_login: None,
             steam_busy: false,
             steam_note: String::new(),
@@ -741,6 +860,8 @@ impl App {
             card_for: None,
             card_was: 0,
             card_size: (1.0, 1.0),
+            card_at: (0.0, 0.0),
+            card_grab: (0.0, 0.0),
             pleas: vec![],
             private_rules: Default::default(),
             wiping: None,
@@ -751,16 +872,20 @@ impl App {
             doh,
         };
         platform::hear(&app.proxy);
+        app.splash = Some(&app.settings.read().unwrap().theme).filter(|t| t.motion && t.splash).map(|_| Instant::now());
         app.shell = app.build(From::Shell, &url::page("shell")).ok();
         let (saved, note) = store::load::<Vec<pins::Pin>>(&app.dir, "pins.json", "Закрепы", |v| v);
         app.notes.extend(note);
         app.pins = saved.unwrap_or_default();
+        app.load_past();
+        app.played = store::load(&app.dir, "played.json", "Время в играх", |v| v).0.unwrap_or_default();
         pins::tidy(&mut app.pins);
         app.sides();
         app.set_tray();
         app.owe_wipe();
         app.restore(first, session);
         app.stage_keys();
+        app.selftest_start();
         app
     }
 
@@ -777,7 +902,7 @@ impl App {
     fn restore(&mut self, first: Option<String>, saved: Option<Session>) {
         let s = saved.filter(|_| self.settings.read().unwrap().general.restore).unwrap_or_default();
         let names = if s.spaces.is_empty() { ["Основное", "Игры", "Учёба", "Работа"].map(|n| tongue::t(n).to_string()).to_vec() } else { s.spaces };
-        self.spaces = names.into_iter().zip(1..).map(|(name, id)| Space { id, name, last: 0 }).collect();
+        self.spaces = names.into_iter().zip(1..).map(|(name, id)| Space { id, name, tint: deck::tint_of(s.tints.get(id as usize - 1), id as usize - 1), last: 0 }).collect();
         self.next_id = self.spaces.len() as u32 + 1;
         let pick = |i: usize| i.min(self.spaces.len() - 1) as u32 + 1;
         let (space, homes): (u32, Vec<u32>) = (pick(s.space), s.tabs.iter().map(|t| pick(t.space)).collect());
@@ -790,6 +915,9 @@ impl App {
                 let same = self.pins.iter().find(|p| p.url == l.url).map(|p| p.id);
                 pin = same.or_else(|| pins::add(&mut self.pins, &l.title, &l.url, &l.icon, 0).ok()).unwrap_or(0);
                 self.save_pins();
+            }
+            if !l.icon.is_empty() {
+                self.icons.insert(host(&l.url), l.icon.clone());
             }
             let id = self.add_tab(l.url, l.title);
             let free = self.pins.iter().any(|p| p.id == pin) && !self.tabs.iter().any(|t| t.pin == pin);
@@ -806,7 +934,7 @@ impl App {
             Some(u) => self.open(&u),
             None => match self.tabs.get(s.active).filter(|t| t.space == self.space && !self.want.iter().any(|w| w.0 == t.id)).map(|t| t.id).or(self.mine().first().copied()) {
                 Some(id) => self.select(id),
-                None if self.fresh => self.open(&format!("{}#first", url::page("import"))),
+                None if self.fresh => self.open(&url::page("start")),
                 None => self.open(&url::page("home")),
             },
         }
@@ -858,6 +986,9 @@ impl App {
     fn reveal(&mut self) {
         if !std::mem::replace(&mut self.shown, true) {
             self.window.set_maximized(self.maximized);
+            if self.splash.is_some() {
+                self.splash = Some(Instant::now());
+            }
             self.window.set_visible(true);
             self.window.set_focus();
             self.layout();
@@ -881,6 +1012,7 @@ impl App {
                 .collect(),
             active: keep.iter().position(|t| t.id == self.active).unwrap_or(0),
             spaces: self.spaces.iter().map(|s| s.name.clone()).collect(),
+            tints: self.spaces.iter().map(|s| s.tint).collect(),
             space: self.spaces.iter().position(|s| s.id == self.space).unwrap_or(0),
             pip_width: self.pip_width,
         };
@@ -888,6 +1020,7 @@ impl App {
         if std::mem::take(&mut self.history_dirty) {
             self.saver.put("history.json", serde_json::to_vec(&self.history).unwrap_or_default());
         }
+        self.follow_past();
         self.dirty = false;
     }
 
@@ -908,6 +1041,7 @@ impl App {
         }
         self.ai.engines.close();
         self.saver.flush(Duration::from_secs(8));
+        self.update_finish();
     }
 
     // ---------- окно ----------
@@ -955,7 +1089,7 @@ impl App {
                 send(&p, UserEvent::Ipc { from, url: r.uri().to_string(), body: r.into_body() });
             });
         // WebKitGTK регистрирует протокол один раз на весь профиль, WebView2 — для каждой страницы.
-        if cfg!(windows) || private || self.shell.is_none() && from == From::Shell {
+        if !cfg!(target_os = "linux") || private || self.shell.is_none() && from == From::Shell {
             b = b.with_custom_protocol("vigil".into(), move |_, r| {
                 // Странице сайта свои страницы не отдаём, кто бы их ни просил.
                 if !own || assets::foreign(r.headers()) {
@@ -1010,6 +1144,34 @@ impl App {
             // Интерфейс не должен уходить на чужие страницы.
             b = b.with_navigation_handler(|u| url::is_internal(&u));
         }
+        // Свои панели и страницы делят один процесс. Если он упадёт, панели загрузятся заново.
+        #[cfg(target_os = "macos")]
+        if own && !private {
+            use wry::{WebViewBuilderExtDarwin, WebViewBuilderExtMacos};
+            if let Some(c) = self.shell.as_ref().and_then(platform::kin) {
+                b = b.with_webview_configuration(c);
+            }
+            if !matches!(from, From::Tab(_)) {
+                let p = self.proxy.clone();
+                b = b.with_on_web_content_process_terminate_handler(move || send(&p, UserEvent::Revive(from)));
+            }
+        }
+        // Без имени Safari в подписи сайты принимают WebKit за неизвестный браузер и не пускают войти.
+        #[cfg(target_os = "macos")]
+        if let From::Tab(id) = from {
+            use wry::{WebViewBuilderExtDarwin, WebViewBuilderExtMacos};
+            let (p1, p2, p3) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
+            b = b
+                // Без этого wry сам разрешал бы любому сайту камеру и микрофон. Так спрашивает WebKit.
+                .with_permission_handler(|_| wry::PermissionResponse::Default)
+                .with_on_web_content_process_terminate_handler(move || send(&p1, UserEvent::Broken(id, "gone")))
+                .with_download_started_handler(move |u, path| platform::load_started(id, u, path, &p2))
+                .with_download_completed_handler(move |u, _, ok| platform::load_ended(&u, ok, &p3));
+            if let Some(c) = (!own && !private).then(platform::site_page).flatten() {
+                b = b.with_webview_configuration(c);
+            }
+            b = b.with_user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15");
+        }
         #[cfg(windows)]
         {
             use wry::WebViewBuilderExtWindows;
@@ -1058,6 +1220,9 @@ impl App {
         if tab.is_none() {
             let _ = view.zoom(self.scale());
         }
+        if matches!(from, From::Menu | From::Card) {
+            platform::shade(&view);
+        }
         Ok(view)
     }
 
@@ -1081,15 +1246,34 @@ impl App {
         let compact = self.settings.read().unwrap().theme.compact;
         let (w, h) = (size.width, size.height);
         let panel = if self.panel_open || from == From::Panel { panel_width(w, k) } else { 0.0 };
+        if self.splash.is_some() && from == From::Shell {
+            return Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(w.max(1.0), h.max(1.0)).into() };
+        }
         let (x, y, bw, bh) = if from == From::Menu {
             let (mw, mh) = self.menu_size;
             let (x, y) = self.menu_at.unwrap_or((0.0, 0.0));
             // Снизу места нет: меню раскрывается вверх, как у Windows.
             let y = if y + mh > h && y > h / 2.0 { y - mh } else { y };
-            (x.min(w - mw).max(0.0), y.min(h - mh).max(0.0), mw.min(w), mh.min(h))
+            (x.min(w - mw - 8.0).max(0.0), y.min(h - mh - 8.0).max(0.0), mw.min(w), mh.min(h))
         } else {
-            split(kind, compact, k, (w, h), self.side_width().min(w * 0.4), panel, self.video_fullscreen, from)
+            let wide = self.immersed();
+            match from {
+                // Страница занимает весь экран, а панели выезжают поверх неё.
+                From::Tab(_) if wide => (0.0, 0.0, w - panel, h),
+                From::Panel if wide => (w - panel, 0.0, panel, h),
+                From::Side if wide => (0.0, 0.0, 1.0, h),
+                _ => {
+                    let (x, y, bw, bh) = split(kind, compact, k, (w, h), self.side_width().min(w * 0.4), panel, self.video_fullscreen, from);
+                    match from {
+                        From::Shell if wide && !self.edge.out && kind == "left" => (x - bw, y, bw, bh),
+                        From::Shell if wide && !self.edge.out => (x, y - bh, bw, bh),
+                        From::Strip if wide && !self.edge.out => (x, y + bh, bw, bh),
+                        _ => (x, y, bw, bh),
+                    }
+                }
+            }
         };
+        let (x, bw) = if from == From::Side && self.floats() { self.float_at(w) } else { (x, bw) };
         Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(bw.max(1.0), bh.max(1.0)).into() }
     }
 
@@ -1115,9 +1299,11 @@ impl App {
         }
         let max = self.window.is_maximized();
         let full = self.video_fullscreen;
+        self.edge_watch();
+        let bare = self.bare();
         self.sides();
         for who in [From::Shell, From::Strip, From::Side, From::Panel] {
-            let show = !full && (who != From::Panel || self.panel_open || self.sliding(who));
+            let show = !full && (who != From::Panel || self.panel_open || self.sliding(who)) && (!bare || !matches!(who, From::Shell | From::Strip) || self.sliding(who));
             if let Some(v) = self.view(who) {
                 let _ = v.set_visible(show);
                 if show || who == From::Panel {
@@ -1129,8 +1315,15 @@ impl App {
         if self.card_now.is_some() {
             self.place(From::Card);
         }
-        if max != self.maximized && self.shown {
-            self.maximized = max;
+        let k = self.scale();
+        platform::lights(&self.window, match self.layout_kind() {
+            "left" => 17.0 * k,
+            "bottom" => 23.0 * k,
+            _ => if self.settings.read().unwrap().theme.compact { 16.0 * k } else { 22.0 * k },
+        });
+        let whole = self.window.fullscreen().is_some();
+        if (max != self.maximized || whole != self.whole) && self.shown {
+            (self.maximized, self.whole) = (max, whole);
             self.push_state();
         }
     }
@@ -1178,7 +1371,9 @@ impl App {
         let mut r = self.bounds(who);
         if let Some(s) = self.slides.iter().find(|s| s.who == who) {
             let p: LogicalPosition<f64> = r.position.to_logical(self.window.scale_factor());
-            r.position = LogicalPosition::new((p.x + s.offset(Instant::now())).round(), p.y).into();
+            let d = s.offset(Instant::now());
+            let (dx, dy) = if self.upright(who) { (0.0, d) } else { (d, 0.0) };
+            r.position = LogicalPosition::new((p.x + dx).round(), (p.y + dy).round()).into();
         }
         let _ = v.set_bounds(r);
     }
@@ -1189,7 +1384,9 @@ impl App {
         if let Some(v) = self.view(s.who) {
             let k = self.window.scale_factor();
             let p: LogicalPosition<f64> = self.bounds(s.who).position.to_logical(k);
-            platform::shift(v, ((p.x + s.offset(now)) * k).round() as i32, (p.y * k).round() as i32);
+            let d = s.offset(now);
+            let (dx, dy) = if self.upright(s.who) { (0.0, d) } else { (d, 0.0) };
+            platform::shift(v, ((p.x + dx) * k).round() as i32, ((p.y + dy) * k).round() as i32);
         }
         #[cfg(not(windows))]
         {
@@ -1207,8 +1404,9 @@ impl App {
 
     /// Один кадр движения.
     fn animate(&mut self) {
+        self.carry_side();
         if self.slides.is_empty() {
-            self.frames.run(false);
+            self.frames.run(self.carried.is_some());
             return;
         }
         let now = Instant::now();
@@ -1231,11 +1429,20 @@ impl App {
             }
             match who {
                 From::Tab(_) => self.settle(),
+                From::Side if self.roomy && !self.peek && self.carried.is_none() => {
+                    self.roomy = false;
+                    self.place(who);
+                }
                 // Панель едет поверх страницы, и та меняет ширину один раз, в самом конце.
                 From::Panel if self.panel_open => self.place(From::Tab(self.active)),
                 From::Panel => {
                     if let Some(p) = &self.panel {
                         let _ = p.set_visible(false);
+                    }
+                }
+                From::Shell | From::Strip if self.bare() => {
+                    if let Some(v) = self.view(who) {
+                        let _ = v.set_visible(false);
                     }
                 }
                 _ => {}
@@ -1394,7 +1601,7 @@ impl App {
     /// Показывает меню у точки в координатах полосы вкладок.
     fn open_menu(&mut self, from: From, kind: &str, tab: u32, x: f64, y: f64) {
         // Щелчок по кнопке открытого меню его закрывает, а не открывает заново.
-        if kind == "main" && self.menu_kind == "main" && (self.menu_at.is_some() || self.menu_closed.elapsed() < Duration::from_millis(250)) {
+        if matches!(kind, "main" | "loads" | "voice" | "spaces") && self.menu_kind == kind && (self.menu_at.is_some() || self.menu_closed.elapsed() < Duration::from_millis(250)) {
             self.menu_kind.clear();
             return self.hide_menu(true);
         }
@@ -1415,6 +1622,8 @@ impl App {
     fn hide_menu(&mut self, back: bool) {
         if self.menu_at.take().is_some() {
             self.menu_closed = Instant::now();
+            // Меню закрепов закрылось: панель решает, стоит ли над ней ещё курсор.
+            self.push(&self.side, "check", &Value::Null);
             if let Some(m) = &self.menu {
                 let _ = m.set_visible(false);
             }
@@ -1426,9 +1635,15 @@ impl App {
 
     fn menu_items(&self, kind: &str, tab: u32) -> Value {
         let sep = || json!({"sep": true});
-        let item = |id: &str, text: &str, key: &str, on: bool| json!({"id": id, "text": text, "key": key, "off": !on});
+        let item = |id: &str, text: &str, key: &str, on: bool| json!({"id": id, "text": text, "key": crate::keys::label(key), "off": !on});
         if kind == "pin" {
             return self.pin_menu(tab).unwrap_or_default();
+        }
+        if kind == "omni" {
+            return self.omni_look.clone();
+        }
+        if let Some(v) = self.popup_items(kind, tab) {
+            return v;
         }
         if kind == "main" {
             let a = self.tab(self.active);
@@ -1438,9 +1653,14 @@ impl App {
                 item("private", "Приватная вкладка", "Ctrl+Shift+N", true),
                 sep(),
                 item("page.history", "История", "Ctrl+H", true),
-                item("page.downloads", "Загрузки", "Ctrl+J", true),
+                item("loads", "Загрузки", "Ctrl+J", true),
                 item("page.bookmarks", "Закладки", "Ctrl+Shift+O", true),
                 item("page.import", "Перенести из другого браузера", "", true),
+                sep(),
+                item("tool.page", if a.is_some_and(|t| t.translate) { "Показать оригинал страницы" } else { "Перевести страницу" }, "Alt+T", web),
+                item("tool.read", "Прочитать вслух с переводом", "", web),
+                item("tool.pip", "Видео в отдельном окне", "Alt+P", web),
+                item("tool.panel", if self.panel_open { "Закрыть панель переводчика" } else { "Панель переводчика" }, "", true),
                 sep(),
                 {"zoom": (a.map_or(1.0, |t| t.zoom) * 100.0).round()},
                 item("find", "Найти на странице", "Ctrl+F", web),
@@ -1452,7 +1672,7 @@ impl App {
                 item("page.profiles", "Игровые профили", "", true),
                 if stage::OVERLAY { item("stage.over", "Игровой оверлей", &self.settings.read().unwrap().stage.key_show, true) } else { Value::Null },
                 item("stage.second", "Второй монитор", "", true),
-                if self.layout_kind() == "left" { Value::Null } else { item("pins.toggle", if self.side_width() > 0.0 { "Скрыть закрепы" } else { "Показать закрепы" }, "", true) },
+                if self.layout_kind() == "left" { Value::Null } else { item("pins.toggle", if self.pins_shown() { "Открепить левую панель" } else { "Закрепить левую панель" }, "", true) },
                 item("page.tasks", "Вкладки и память", "Shift+Esc", true),
                 item("page.extensions", "Расширения", "", true),
                 item("page.settings", "Настройки", "", true),
@@ -1492,6 +1712,18 @@ impl App {
 
     fn menu_pick(&mut self, what: &str) {
         let id = self.menu_tab;
+        if what == "pins.look" {
+            // Окошко выбора открывается на месте меню.
+            self.menu_kind = "look".into();
+            let items = self.menu_items("look", id);
+            return self.push(&self.menu, "menu", &items);
+        }
+        if let Some(s) = what.strip_prefix("look.") {
+            // Цвет и значок выбирают вместе, поэтому окошко остаётся открытым.
+            self.look_pick(s, id);
+            let items = self.menu_items("look", id);
+            return self.push(&self.menu, "menu", &items);
+        }
         self.hide_menu(true);
         match what {
             "new" => self.key(Key::NewTab),
@@ -1522,6 +1754,10 @@ impl App {
                 self.push_state();
                 self.focus_address();
             }
+            "tool.page" => self.toggle_page(),
+            "tool.read" => self.toggle_reading(),
+            "tool.pip" => self.toggle_pip(),
+            "tool.panel" => self.toggle_panel(None),
             "reload" => self.reload(id),
             "copy" => self.duplicate(id),
             "pin" => {
@@ -1550,6 +1786,12 @@ impl App {
                 if what == "pins.toggle" {
                     let _ = self.pin_command("side", &json!({"value": "toggle"}));
                     return;
+                }
+                if let Some(s) = what.strip_prefix("space.") {
+                    return self.space_pick(s);
+                }
+                if what == "loads" {
+                    return self.key(Key::Open("downloads"));
                 }
                 if let Some(s) = what.strip_prefix("pins.") {
                     return self.pin_pick(s, id);
@@ -1631,6 +1873,17 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn downloading(&mut self, id: u32, tab: u32, url: String, path: String, got: u64, total: u64, state: &'static str) {
+        if state == "refused" {
+            // Без движка сайт файл не отдал: загрузку повторяет он сам, теперь без ограничения.
+            self.downloads.retain(|d| d.id != id);
+            match self.tab(tab).and_then(|t| t.view.as_ref()) {
+                Some(v) => {
+                    let _ = v.load_url(&url);
+                }
+                None => self.open(&url),
+            }
+            return self.push_downloads();
+        }
         let fresh = !self.downloads.iter().any(|d| d.id == id);
         if fresh {
             let private = self.tab(tab).is_some_and(|t| t.private);
@@ -1650,6 +1903,9 @@ impl App {
             }
             (d.got, d.total) = (got, total);
             d.state = state.into();
+        }
+        if state == "done" {
+            self.chime(chime::Sound::Done);
         }
         if state != "going" || fresh {
             self.save_downloads();
@@ -1675,11 +1931,11 @@ impl App {
         self.downloads
             .iter()
             .enumerate()
-            .map(|(i, d)| json!({"n": i, "name": d.name, "url": d.url, "path": d.path, "got": d.got, "total": d.total, "state": d.state, "time": d.time, "live": d.id > 0}))
+            .map(|(i, d)| json!({"n": i, "name": d.name, "url": d.url, "path": d.path, "got": d.got, "total": d.total, "state": d.state, "time": d.time, "live": d.id > 0, "pause": cfg!(not(target_os = "macos")) || crate::fetch::has(d.id)}))
             .collect()
     }
 
-    fn push_downloads(&self) {
+    fn push_downloads(&mut self) {
         self.broadcast("downloads", &self.downloads_json());
         self.push_state();
     }
@@ -1863,6 +2119,9 @@ impl App {
         }
         self.space = self.tab(id).unwrap().space;
         let prev = self.active;
+        if prev != id {
+            self.shoot(prev);
+        }
         let fresh = self.tab(id).is_some_and(|t| t.view.is_none());
         self.active = id;
         if fresh {
@@ -1958,6 +2217,7 @@ impl App {
         }
         self.shield.reset(id);
         self.own.remove(&id);
+        self.shots.retain(|s| s.0 != id);
         self.stage_closed(id, t.private);
         self.usage.remove(&id);
         if t.private && !self.tabs.iter().any(|t| t.private) {
@@ -2002,6 +2262,27 @@ impl App {
         }
     }
 
+    /// Человек набирает адрес или навёл курсор на закладку: пока он решает, соединение успеет открыться.
+    fn warm(&mut self, typed: &str) {
+        let (on, engine) = {
+            let s = self.settings.read().unwrap();
+            (s.perf.preload, s.general.search.clone())
+        };
+        // Приватная вкладка до перехода никуда не обращается.
+        if !on || self.tab(self.active).is_none_or(|t| t.private) {
+            return;
+        }
+        let Some(to) = guess(typed, self.history.iter().map(|v| v.url.as_str()), &engine) else { return };
+        if self.warmed.get(&to).is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+            return;
+        }
+        if let Some(v) = &self.shell {
+            platform::preconnect(v, &to);
+        }
+        self.warmed.retain(|_, t| t.elapsed() < Duration::from_secs(20));
+        self.warmed.insert(to, Instant::now());
+    }
+
     /// Открывает адрес в этой же вкладке.
     fn travel(&mut self, id: u32, u: &str) {
         let same = self.own.get(&id) == Some(&url::is_internal(&url::native(u)));
@@ -2013,6 +2294,7 @@ impl App {
             None => {
                 if let Some(t) = self.tab_mut(id) {
                     t.go(url::display(u));
+                    t.fail = None;
                     self.revive(id);
                 }
             }
@@ -2114,10 +2396,12 @@ impl App {
     pub fn tick(&mut self) {
         self.watch_games();
         self.replan();
+        self.update_tick();
         let limit = self.settings.read().unwrap().perf.memory_limit;
         let load = self.load();
         self.stage_tick();
         self.ext_tick();
+        self.listen_tabs();
         if !load.pause {
             self.sync_tick();
             self.air_tick();
@@ -2161,7 +2445,8 @@ impl App {
                 t.hidden = None;
             }
         }
-        if limit > 0 && self.measured.elapsed() > Duration::from_secs(8) {
+        // Когда памяти не хватает всему компьютеру, вкладки отдыхают и без заданного лимита.
+        if self.measured.elapsed() > Duration::from_secs(8) && (limit > 0 || platform::tight()) {
             self.measure();
         }
         if !load.pause && self.watch_at < Instant::now() {
@@ -2183,6 +2468,10 @@ impl App {
             self.panel = None; // закрытую панель держим готовой, во время игры отдаём её память
         }
         self.reveal();
+        if self.splash.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) {
+            self.end_splash();
+        }
+        self.side_check();
         if load.pause {
             self.spare = None;
         } else {
@@ -2295,6 +2584,7 @@ impl App {
         let name = full.as_ref().map(|f| f.name.clone());
         let now = profiles::resolve(&list, auto, &self.choice, &running, name.as_deref()).map(|(p, w)| (p.clone(), w));
         let hidden: Vec<String> = list.iter().filter(|p| profiles::hidden_path(p, &running)).map(|p| p.id.clone()).collect();
+        self.count_play(now.as_ref().filter(|n| n.1 != Why::Manual).map(|n| n.0.name.clone()).or_else(|| name.as_deref().map(crate::played::Played::title)));
         // Игра без своего профиля: действует обычный игровой режим.
         let full = name.filter(|_| game_mode && now.is_none());
         if now != self.profile || full != self.full || hidden != self.hidden_games {
@@ -2304,6 +2594,24 @@ impl App {
             self.hidden_games = hidden;
             self.mode_changed(was);
         }
+    }
+
+    /// Время в игре для сводки дня. Считаем только между двумя соседними проверками: сон компьютера игрой не был.
+    fn count_play(&mut self, game: Option<String>) {
+        let passed = self.played_at.0.elapsed();
+        self.played_at.0 = Instant::now();
+        let Some(g) = game else { return };
+        if (1..=60).contains(&passed.as_secs()) {
+            self.played.add(&g, passed.as_secs_f32().round() as u32, news::now());
+            if self.played_at.1.elapsed() > Duration::from_secs(120) {
+                self.save_played();
+            }
+        }
+    }
+
+    fn save_played(&mut self) {
+        self.played_at.1 = Instant::now();
+        self.saver.put("played.json", serde_json::to_vec(&self.played).unwrap_or_default());
     }
 
     /// Действующие правила: обычные настройки, поверх которых лежат отличия профиля. Сами настройки не меняются.
@@ -2379,6 +2687,7 @@ impl App {
     fn replan(&mut self) {
         let e = &self.ai.engines;
         e.set_idle(self.settings.read().unwrap().voice.idle_minutes);
+        self.limit_loads();
         let load = self.load();
         let plan = Plan::new(&self.settings.read().unwrap().voice, &load.preset, cores(), e.has_speech("fast"));
         if self.drop_ai && self.sound.is_none() && self.reading_tab.is_none() && self.tabs.iter().all(|t| t.chat.is_none()) {
@@ -2441,12 +2750,19 @@ impl App {
         let limit = self.settings.read().unwrap().perf.memory_limit as u64 * 1_048_576;
         total -= self.shared.get("ai").copied().unwrap_or(0);
         self.over = limit > 0 && total > limit;
+        let tight = platform::tight();
+        if tight {
+            self.ai.engines.trim(Duration::from_secs(60));
+        }
         let list: Vec<rest::Candidate> = self
             .tabs
             .iter()
             .filter(|t| t.view.as_ref().is_some_and(|v| !platform::audible(v)) && !self.busy(t.id) && !self.exempt(t.id) && t.hold.is_empty())
             .map(|t| rest::Candidate { id: t.id, idle: t.seen.elapsed(), awake: t.woken.map_or(rest::SPARE, |w| w.elapsed()) })
+            // Лимит человек задал сам, а здесь решает Vigil: недавние вкладки не трогаем.
+            .filter(|c| self.over || c.idle >= rest::SPARE)
             .collect();
+        let (total, limit) = if tight && !self.over { (2, 1) } else { (total, limit) };
         if let Some(id) = rest::relieve(total, limit, self.relief.map_or(rest::PAUSE, |r| r.elapsed()), &list) {
             self.relief = Some(Instant::now());
             self.put_to_sleep(id);
@@ -2464,7 +2780,7 @@ impl App {
                 "hold": t.hold, "kept": self.exempt(t.id), "host": host(&t.url),
                 "mem": self.usage.get(&t.id).map(|u| u.0), "cpu": self.usage.get(&t.id).map(|u| u.1),
             })).collect::<Vec<_>>(),
-            "spaces": self.spaces.iter().map(|s| json!([s.id, s.name])).collect::<Vec<_>>(),
+            "spaces": self.spaces_state(),
             "shared": self.shared, "groups": self.procs, "over": self.over, "limit": self.settings.read().unwrap().perf.memory_limit,
         })
     }
@@ -2473,6 +2789,7 @@ impl App {
 
     fn announce(&mut self, n: &[Notice]) {
         let Some(first) = n.first() else { return };
+        self.chime(chime::Sound::Bell);
         let (title, text) = if n.len() == 1 {
             self.toast_url = first.url.clone();
             (first.title.clone(), first.text.clone())
@@ -2535,11 +2852,11 @@ impl App {
         let a = self.tab(self.active);
         let view = a.and_then(|t| t.view.as_ref());
         let shown = a.map(|t| url::display(&t.url)).unwrap_or_default();
-        json!({
+        let mut v = json!({
             "tabs": self.tabs.iter().filter(|t| t.space == self.space && !self.is_loose(t.id) && !self.in_side(t)).map(|t| json!({
                 "private": t.private, "pip": self.away(t.id), "pinned": t.pin > 0, "icon": t.icon,
                 "id": t.id, "title": t.title, "url": url::display(&t.url), "loading": t.loading, "asleep": t.view.is_none(),
-                "muted": t.muted, "live": self.sound.as_ref().is_some_and(|l| l.tab == t.id),
+                "muted": t.muted, "loud": t.loud, "live": self.sound.as_ref().is_some_and(|l| l.tab == t.id),
             })).collect::<Vec<_>>(),
             "active": self.active,
             "url": shown,
@@ -2547,7 +2864,8 @@ impl App {
             "marked": s.general.bookmarks.iter().any(|b| Some(&b.url) == a.map(|t| &t.url)),
             "panel": self.panel_open,
             "maximized": self.window.is_maximized(),
-            "layout": self.layout_kind(), "pins": self.pins_state(), "wide": s.theme.side_wide, "side": s.theme.side,
+            "lights": platform::lights_width(&self.window) / self.scale(),
+            "layout": self.layout_kind(), "pins": self.pins_state(), "wide": s.theme.side_wide || self.immersed(), "grip": s.theme.side_grip.clamp(10, 90), "side": s.theme.side && !self.immersed(), "peek": self.peek,
             "translate": a.is_some_and(|t| t.translate),
             "live": self.sound.is_some(),
             "session": self.session(&s.voice),
@@ -2558,7 +2876,8 @@ impl App {
             "reading": self.reading_tab.is_some(),
             "gaming": self.gaming, "profile": self.profile_state(),
             "space": self.space,
-            "spaces": self.spaces.iter().map(|s| json!([s.id, s.name])).collect::<Vec<_>>(),
+            "spaces": self.spaces_state(),
+            "player": self.now_playing(),
             "private": a.is_some_and(|t| t.private),
             "pip": self.pip.is_some(),
             "unread": self.unread,
@@ -2572,7 +2891,9 @@ impl App {
             "blocked": self.shield.count(self.active),
             "shield": s.perf.adblock && self.shield.ready() && !s.perf.adblock_off.contains(&host(&shown)) && !(a.is_some_and(|t| t.private) && self.private_off.contains(&host(&shown))),
             "game": self.ai.game().map(|g| g.name),
-        })
+        });
+        (v["splash"], v["chimes"]) = (json!(self.splash.is_some()), json!(s.theme.sounds));
+        v
     }
 
     fn push<V: AsView + ?Sized>(&self, v: &V, event: &str, data: &Value) {
@@ -2634,7 +2955,7 @@ impl App {
         }
         if let Some(w) = self.view(From::Tab(tab)) {
             let p = self.proxy.clone();
-            let js = format!("{};__vgSubs.mode({});__vgSubs.level({original},{},{least})", assets::SUBS_JS, json!(v.captions), v.duck);
+            let js = format!("{};__vgSubs.look({});__vgSubs.mode({});__vgSubs.level({original},{},{least})", assets::SUBS_JS, self.dress(), json!(v.captions), v.duck);
             let _ = w.evaluate_script_with_callback(&js, move |r| {
                 let _ = p.send_event(UserEvent::Reach(r.trim() != "false"));
             });
@@ -2710,7 +3031,7 @@ impl App {
                 let _ = p.send_event(UserEvent::Chat(id, gen, v));
             })
         });
-        let js = if new.is_some() { format!("{};__vgChat.start({gen})", tongue::script(assets::CHAT_JS)) } else { "window.__vgChat&&__vgChat.stop()".into() };
+        let js = if new.is_some() { format!("{};__vgChat.look({});__vgChat.start({gen})", tongue::script(assets::CHAT_JS), self.dress()) } else { "window.__vgChat&&__vgChat.stop()".into() };
         if let Some(t) = self.tab_mut(id) {
             t.chat = Some(new);
         }
@@ -2735,6 +3056,7 @@ impl App {
                 _ if self.ask.is_some() => "ask",
                 _ => "search",
             },
+            "from": v.source, "to": v.target, "tab": s.tab,
             "cloud": if cloud { json!(cloud_host(&v)) } else { Value::Null },
         })
     }
@@ -2804,7 +3126,7 @@ impl App {
         match (ask, yes) {
             (Ask::Shared, true) | (Ask::Cloud(_, After::Listen), true) => self.listen(),
             (Ask::Shared, false) | (Ask::Cloud(_, After::Listen), false) => self.stop_sound(),
-            (Ask::Cloud(_, After::Sound(id)), true) if self.index(id).is_some() => self.start_sound(id, id == self.active),
+            (Ask::Cloud(_, After::Sound(id)), true) if self.index(id).is_some() => self.start_sound(id),
             (Ask::Cloud(_, After::Chat(id)), true) => self.toggle_chat(id),
             (Ask::Cloud(_, After::Page(id)), true) if id == self.active => self.toggle_page(),
             (Ask::Cloud(_, After::Selection), true) => self.grab_selection(),
@@ -2820,7 +3142,8 @@ impl App {
         (!going.is_empty()).then(|| going.iter().map(|d| d.got).sum::<u64>() as f64 / total.max(1) as f64)
     }
 
-    pub fn push_state(&self) {
+    pub fn push_state(&mut self) {
+        self.retint();
         let title = self.tab(self.active).map_or("", |t| t.title.as_str());
         self.window.set_title(&if title.is_empty() { "Vigil".to_string() } else { format!("{title} - Vigil") });
         let s = self.state();
@@ -2830,6 +3153,7 @@ impl App {
         self.push(&self.side, "state", &s);
         self.loose_push();
         self.stage_push();
+        self.refresh_popup();
     }
 
     /// Рассылка по всем открытым внутренним страницам.
@@ -2947,7 +3271,9 @@ impl App {
                 self.toast(title, &text);
             }
             UserEvent::Progress(v) => self.broadcast("progress", &v),
+            UserEvent::Shot(id, jpeg) => self.shot(id, &jpeg),
             UserEvent::Talk(on) => {
+                self.talk(on);
                 if let Some(Sound { tab, mode: Mode::Live(_), .. }) = &self.sound {
                     self.eval(*tab, &format!("window.__vgSubs&&__vgSubs.duck({on})"));
                 }
@@ -2972,10 +3298,22 @@ impl App {
             }
             // Прежняя область вкладки ещё договаривает, когда вкладка уже перешла в другой профиль.
             UserEvent::Url(id, u) | UserEvent::Load(id, _, u) if !fits(self.own.get(&id), &u) => {}
+            UserEvent::Update(s, v, t, n) => self.updated(s, v, t, n),
+            UserEvent::Probe(l, w, p, look) => self.selftest_step(l, w, p, look),
+            UserEvent::Settled(id, u) => self.settled(id, u),
+            UserEvent::Cuts(id, v, list) => self.cuts_found(id, v, list),
             UserEvent::Url(id, u) => {
+                // Переход не удался, и движок вернул прежний адрес: человеку нужен тот, куда он шёл.
+                if self.tab(id).is_some_and(|t| t.broken == "fail") {
+                    return;
+                }
                 if let Some(t) = self.tab_mut(id).filter(|_| u.starts_with("http") || url::is_internal(&u)) {
+                    let new = t.url != url::display(&u) && !t.loading;
                     t.go(url::display(&u));
                     self.dirty = true;
+                    if new {
+                        self.arrived(id, false);
+                    }
                     self.follow_chat(id, false);
                     self.push_state();
                 }
@@ -3002,6 +3340,9 @@ impl App {
                 }
             }
             UserEvent::Load(id, started, u) => {
+                if id == self.active && (u.starts_with("http") || !started) {
+                    crate::http::give_way(started);
+                }
                 if self.reading_tab == Some(id) && started {
                     self.stop_reading();
                 }
@@ -3013,12 +3354,16 @@ impl App {
                     }
                     if started {
                         t.turn();
+                        (t.media, t.loud) = (None, false);
                         t.touched = true;
                         t.security = Value::Null;
                         t.popup = None;
                         t.started = Instant::now();
                         if let Some(v) = &t.view {
                             let _ = v.set_background_color(backdrop(&u, light));
+                            // Сайт без своего фона рассчитывает на белый: иначе его чёрный текст ложится на тёмное окно.
+                            #[cfg(target_os = "macos")]
+                            platform::paper(v, !(url::is_internal(&u) || u.starts_with("vigil:")));
                         }
                     }
                     // Свои страницы сообщают о готовности сами, когда загружены шрифты и данные.
@@ -3050,6 +3395,7 @@ impl App {
                             *c = None;
                         }
                     } else {
+                        self.arrived(id, true);
                         self.follow_chat(id, true);
                     }
                     if started {
@@ -3063,6 +3409,10 @@ impl App {
                         self.shield.reset(id);
                         if self.pip == Some(id) {
                             self.leave_pip(true); // видео осталось на прошлой странице
+                        }
+                        #[cfg(target_os = "macos")]
+                        if let Some(v) = self.view(From::Tab(id)) {
+                            platform::guard(v, self.shield.active_on(&u));
                         }
                         if u.starts_with("http") && !url::is_internal(&u) && self.shield.ready() {
                             let css = self.shield.css(&u);
@@ -3094,6 +3444,12 @@ impl App {
                 }
             }
             UserEvent::Icon(id, icon) => {
+                if let Some(t) = self.tab_mut(id) {
+                    if !t.private && !icon.is_empty() && t.url.starts_with("http") {
+                        let (at, i) = (host(&t.url), icon.clone());
+                        self.icons.insert(at, i);
+                    }
+                }
                 if let Some(t) = self.tab_mut(id) {
                     t.icon = icon;
                     self.dirty = true;
@@ -3148,6 +3504,14 @@ impl App {
             UserEvent::Quit | UserEvent::Leave => {}
             UserEvent::MoveEnded(h) => self.move_ended(h),
             UserEvent::Broken(id, what) => self.broken(id, what),
+            UserEvent::Failed(id, u, why) => self.failed(id, &u, why),
+            UserEvent::Edge => self.edge_check(),
+            UserEvent::Revive(from) => {
+                if let Some(v) = self.view(from) {
+                    log::note("панель", "процесс завершился, загружаю заново");
+                    let _ = v.reload();
+                }
+            }
             UserEvent::Plea { id, tab, url, kind } => self.plea(id, tab, &url, kind),
             UserEvent::Secured(id, v) => self.secured(id, v),
             UserEvent::Tray(what) => self.tray_pick(what),
@@ -3220,6 +3584,7 @@ impl App {
     fn key(&mut self, k: Key) {
         match k {
             Key::NewTab => {
+                self.chime(chime::Sound::Open);
                 self.open(&url::page("home"));
                 self.focus_address();
             }
@@ -3228,7 +3593,10 @@ impl App {
                     self.open(&l.url);
                 }
             }
-            Key::Close => self.close(self.active),
+            Key::Close => {
+                self.chime(chime::Sound::Close);
+                self.close(self.active)
+            }
             Key::Address => self.focus_address(),
             Key::Bookmark => self.toggle_bookmark(),
             Key::Next => self.step(1),
@@ -3256,6 +3624,11 @@ impl App {
             }
             Key::Pip => self.toggle_pip(),
             Key::Tasks => self.open_page("tasks"),
+            // Загрузки открываются окошком: где оно встанет, знает адресная строка.
+            Key::Open("downloads") => {
+                self.call_bars();
+                self.push(&self.shell, "loads", &Value::Null)
+            }
             Key::Open(p) => self.open_page(p),
             Key::Back | Key::Forward | Key::Reload | Key::Find | Key::Print | Key::DevTools => {
                 match k {
@@ -3285,6 +3658,9 @@ impl App {
     /// После пробуждения и после перехода с сайта на свою страницу движок не помнит прежних страниц,
     /// и возвращаемся по своим записям.
     fn go_back(&mut self, id: u32) {
+        if self.leave_failed(id) {
+            return;
+        }
         let Some(t) = self.tab(id) else { return };
         let Some(v) = &t.view else { return };
         let Some(u) = t.trail.back().filter(|_| !v.can_go_back().unwrap_or(false)).map(String::from) else {
@@ -3315,7 +3691,8 @@ impl App {
         }
     }
 
-    fn focus_address(&self) {
+    fn focus_address(&mut self) {
+        self.call_bars();
         if let Some(s) = &self.shell {
             let _ = s.focus();
             self.push(&self.shell, "focus", &Value::Null);
@@ -3324,6 +3701,7 @@ impl App {
 
     fn set_video_fullscreen(&mut self, on: bool) {
         self.video_fullscreen = on;
+        self.peek = false;
         self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
         self.layout();
     }
@@ -3447,11 +3825,11 @@ impl App {
         if self.sound.is_some() {
             return self.stop_sound();
         }
-        self.start_sound(self.active, true);
+        self.start_sound(self.active);
     }
 
-    /// `panel` — открыть панель переводчика. Для оверлея и второго монитора она не нужна, пока нет вопроса.
-    fn start_sound(&mut self, tab: u32, panel: bool) {
+    /// Панель переводчика сама не открывается: ход перевода виден в адресной строке. Она нужна только вопросу.
+    fn start_sound(&mut self, tab: u32) {
         if !self.allowed(ALL_TEXT, After::Sound(tab)) {
             return;
         }
@@ -3460,9 +3838,6 @@ impl App {
         self.ai.warm_up(false);
         bench::interrupt();
         self.sound = Some(Sound { tab, gen: 0, mode: Mode::Idle });
-        if panel {
-            self.toggle_panel(Some(true));
-        }
         self.probe();
         self.push_state();
     }
@@ -3502,7 +3877,7 @@ impl App {
             return;
         }
         for (place, kind) in [(voice.stt, Kind::Whisper), (voice.mt, Kind::Llama)] {
-            if place == Where::Local && !self.ai.engines.ready(kind, &self.ai.engines.plan().quality) {
+            if place == Where::Local && !self.ai.engines.can(kind, &self.ai.engines.plan().quality) {
                 let cloud = self.settings.read().unwrap().voice.stt == Where::Cloud;
                 let e = if cloud {
                     "Перевод на слух слышит все вкладки, поэтому в облако он по умолчанию не отправляется. Скачайте модели или разрешите отправку в «Настройки → Переводчик»"
@@ -3514,6 +3889,9 @@ impl App {
             }
         }
         let Some(v) = self.view(From::Tab(tab)) else { return self.stop_sound() };
+        #[cfg(target_os = "macos")]
+        let pid = platform::sound_pid(v);
+        #[cfg(not(target_os = "macos"))]
         let pid = platform::pid(v);
         let p = self.proxy.clone();
         let emit = Arc::new(move |mut v: Value| {
@@ -3777,6 +4155,7 @@ impl App {
                     self.push_state();
                 }
             }
+            "media" => self.heard(id, m),
             "link.bg" => self.quiet = Some((id, Instant::now())),
             "stage.video" => self.stage_media(id, m),
             "pip.drag" if self.pip == Some(id) => {
@@ -3834,8 +4213,16 @@ impl App {
         let text = a["value"].as_str().unwrap_or_default().to_string();
         match cmd {
             "state" => return Some(Ok(self.state())),
-            "history" => return Some(Ok(json!(self.history.iter().take(150).collect::<Vec<_>>()))),
+            "click" => self.chime(chime::Sound::Click),
+            "tint" => return Some(Ok(self.tint.clone())),
+            "splash.done" => self.end_splash(),
+            "suggest" => return Some(Ok(self.suggest(a))),
+            "suggest.off" => self.suggest_off(),
+            "suggest.pick" => self.suggest_pick(a["n"].as_u64().unwrap_or(0) as usize),
+            "suggest.at" => self.push(&self.menu, "omniat", &a["n"]),
+            "bars" => self.hold_bars(a["on"] == true),
             "nav" => self.navigate(&text),
+            "warm" => self.warm(&text),
             "ready" => self.reveal(),
             "painted" => self.painted(from),
             "win.min" => self.window.set_minimized(true),
@@ -3850,7 +4237,10 @@ impl App {
                 let _ = self.window.drag_resize_window(ResizeDirection::North);
             }
             "tab.new" => self.key(Key::NewTab),
-            "tab.close" => self.close(tab),
+            "tab.close" => {
+                self.chime(chime::Sound::Close);
+                self.close(tab)
+            }
             "tab.select" => self.select(tab),
             "tab.move" => {
                 if let (Some(i), Some(to)) = (self.index(tab), a["to"].as_u64()) {
@@ -3865,6 +4255,8 @@ impl App {
             }
             "tab.mute" => self.toggle_mute(tab),
             "menu" => self.open_menu(from, a["kind"].as_str().unwrap_or(""), tab, a["x"].as_f64().unwrap_or(0.0), a["y"].as_f64().unwrap_or(0.0)),
+            "tab.peek" => self.peep(from, a),
+            "media" => return Some(self.steer(tab, a)),
             "menu.size" if from == From::Menu && self.menu_at.is_some() => {
                 let k = self.scale();
                 self.menu_size = (a["w"].as_f64().unwrap_or(1.0) * k, a["h"].as_f64().unwrap_or(1.0) * k);
@@ -3873,7 +4265,9 @@ impl App {
                     platform::raise(m);
                     let _ = m.set_visible(true);
                     platform::raise(m);
-                    let _ = m.focus();
+                    if !matches!(self.menu_kind.as_str(), "peek" | "omni") {
+                        let _ = m.focus();
+                    }
                 }
             }
             "menu.hide" => self.hide_menu(a["back"] == true),
@@ -3934,6 +4328,19 @@ impl App {
                 self.save_downloads();
                 self.push_downloads();
             }
+            "recent" => return Some(Ok(self.recent())),
+            "history.words" => {
+                let f = self.finder.clone();
+                self.task(from, id, move || Ok(json!(f.find(&text))));
+                return None;
+            }
+            "past" => return Some(Ok(self.past_list())),
+            "past.open" => return Some(self.past_open(a["time"].as_i64().unwrap_or(0), a["all"] == true)),
+            "past.forget" => {
+                self.past.retain(|p| Some(p.from) != a["time"].as_i64());
+                self.follow_past();
+                let _ = std::fs::remove_file(self.dir.join("backup/days.json"));
+            }
             "history.list" => {
                 let q = text.to_lowercase();
                 let skip = a["skip"].as_u64().unwrap_or(0) as usize;
@@ -3948,15 +4355,19 @@ impl App {
             }
             "history.forget" => {
                 self.history.retain(|h| h.url != text);
+                self.looks.retain(|l| l.0 != text);
                 self.forget_copies();
+                self.finder.forget(&text);
                 self.history_dirty = true;
                 self.dirty = true;
             }
             "data.clear" => {
                 if a["history"] == true {
                     self.history.clear();
+                    self.looks.clear();
                     self.forget_copies();
                     self.closed.clear();
+                    self.forget_past();
                     self.history_dirty = true;
                     self.dirty = true;
                     self.downloads.retain(|d| d.id > 0 && matches!(d.state.as_str(), "going" | "paused"));
@@ -3998,7 +4409,8 @@ impl App {
                 }
                 let id = self.next_id;
                 self.next_id += 1;
-                self.spaces.push(Space { id, name, last: 0 });
+                let tint = deck::free_tint(&self.spaces.iter().map(|s| s.tint).collect::<Vec<_>>());
+                self.spaces.push(Space { id, name, tint, last: 0 });
                 self.switch_space(id);
             }
             "space.rename" => {
@@ -4057,6 +4469,9 @@ impl App {
             "forward" => self.go_forward(self.active),
             "reload" => self.reload(self.active),
             "tab.tear" => self.dropped_tab(tab),
+            "side.size" => self.size_side(a["w"].as_f64().unwrap_or(0.0).clamp(0.0, 2000.0), a["done"] == true),
+            "side.grip" => self.grip_side(a["y"].as_f64().unwrap_or(50.0)),
+            "side.tune" => self.tune_side(),
             "side" => return Some(self.pin_command(cmd, a)),
             c if c.starts_with("pin.") => return Some(self.pin_command(c, a)),
             c if c.starts_with("card") => return Some(self.card_command(c, a)),
@@ -4231,12 +4646,31 @@ impl App {
                     if eco && v.stt_quality != "fast" {
                         want.push("fast");
                     }
-                    e.install(&want, v.use_gpu, |label, done, total| {
+                    e.install(&want, &v.mt_quality, v.use_gpu, |label, done, total| {
                         let _ = p.send_event(UserEvent::Progress(json!({"label": label, "done": done, "total": total})));
                     })?;
-                    Ok(e.status(&v.stt_quality))
+                    Ok(e.status(&v.stt_quality, &v.mt_quality))
                 });
                 return None;
+            }
+            "update" => return Some(Ok(self.update_state())),
+            "update.look" => self.update_look(),
+            "update.now" => {
+                self.upkeep.again = true;
+                let _ = self.proxy.send_event(UserEvent::Leave);
+            }
+            // Есть ли в macOS нужный язык перевода.
+            #[cfg(target_os = "macos")]
+            "mac.words" => {
+                let v = self.settings.read().unwrap().voice.clone();
+                self.task(from, id, move || Ok(json!(platform::words::state(&v.source, &v.target))));
+                return None;
+            }
+            #[cfg(target_os = "macos")]
+            "mac.languages" => platform::open_file("x-apple.systempreferences:com.apple.Localization-Settings.extension", false),
+            "ai.spare" => {
+                let mt = self.settings.read().unwrap().voice.mt_quality.clone();
+                return Some(self.ai.engines.drop_spare(&mt).map(|_| self.ai_state()));
             }
             "ai.bench" => {
                 if self.sound.is_some() || self.reading_tab.is_some() || self.tabs.iter().any(|t| t.chat.is_some()) {
@@ -4268,6 +4702,20 @@ impl App {
                     news::refresh_sources(&list, &dir, false);
                     news::patches(&list, &dir)
                 });
+            }
+            "today" => return Some(Ok(json!({"played": self.played.hours}))),
+            "patch.names" => {
+                let list = self.settings.read().unwrap().news.games.clone();
+                let Some(g) = list.iter().find(|g| a["game"] == g.id) else { return Some(Ok(json!([]))) };
+                let all = news::patches(std::slice::from_ref(g), &self.dir);
+                let (Some(p), Some(d)) = (all["items"].as_array().and_then(|l| l.iter().find(|p| p["gid"] == text.as_str())), games::detect(&g.name)) else {
+                    return Some(Ok(json!([])));
+                };
+                let named = |(i, n): (usize, usize)| {
+                    let (kind, name, also) = d.names[n];
+                    json!({"i": i, "kind": kind, "name": name, "ru": also.first(), "pic": games::picture(d.id, kind, name)})
+                };
+                return Some(Ok(interest::about(&news::lines(p), d).into_iter().map(named).collect()));
             }
             "patch.digest" => {
                 let list = self.settings.read().unwrap().news.games.clone();
@@ -4482,7 +4930,7 @@ impl App {
     fn ai_state(&self) -> Value {
         let (e, v) = (&self.ai.engines, self.settings.read().unwrap().voice.clone());
         let plan = e.plan();
-        let mut s = e.status(&plan.quality);
+        let mut s = e.status(&plan.quality, &v.mt_quality);
         s["plan"] = plan.json();
         s["running"] = e.running();
         s["pending"] = json!(self.pending);
@@ -4504,9 +4952,12 @@ impl App {
         if path.starts_with("theme") {
             self.theme_rev += 1;
             self.broadcast("theme", &json!(self.theme_rev));
-            if matches!(path, "theme" | "theme.tabs" | "theme.compact" | "theme.scale" | "theme.side" | "theme.side_wide") {
+            self.redress();
+            if matches!(path, "theme" | "theme.immerse" | "theme.tabs" | "theme.compact" | "theme.scale" | "theme.side" | "theme.side_peek" | "theme.side_wide" | "theme.side_size") {
+                self.peek = false;
                 self.rescale();
                 self.layout();
+                self.lift();
             }
             self.push_state();
         }
@@ -4537,6 +4988,9 @@ impl App {
         match path {
             "general.tray" => self.set_tray(),
             p if p.starts_with("general.wipe") => self.owe_wipe(),
+            "general.page_text" if !self.settings.read().unwrap().general.page_text => self.finder.clear(),
+            "perf.load_when" | "perf.load_limit" => self.limit_loads(),
+            "perf.sponsor_more" => self.cuts.clear(),
             "general.lang" => {
                 tongue::set(&self.settings.read().unwrap().general.lang.clone());
                 self.set_tray();
@@ -4555,7 +5009,7 @@ impl App {
         if path == "voice.game" {
             self.ask_topic(self.sound.as_ref().map_or(self.active, |s| s.tab));
         }
-        if matches!(path, "voice.target" | "voice.mt" | "voice.glossary" | "voice.cloud_mt_model") {
+        if matches!(path, "voice.target" | "voice.mt" | "voice.mt_quality" | "voice.glossary" | "voice.cloud_mt_model") {
             self.ai.clear_cache();
         }
         if path.starts_with("voice") {
@@ -4563,7 +5017,7 @@ impl App {
             self.tune();
             if let Some(Sound { tab, mode: Mode::Dub(d), .. }) = &self.sound {
                 // Готовые фразы озвучены прежним голосом или на прежнем языке.
-                if matches!(path, "voice.target" | "voice.rate" | "voice.voices" | "voice.speak" | "voice.tts" | "voice.mt" | "voice.glossary") {
+                if matches!(path, "voice.target" | "voice.rate" | "voice.voices" | "voice.speak" | "voice.tts" | "voice.mt" | "voice.mt_quality" | "voice.glossary") {
                     self.eval(*tab, "window.__vgDub&&__vgDub.flush()");
                     d.redo();
                 }
@@ -4688,6 +5142,18 @@ mod tests {
         let k: Vec<f64> = [768.0, 1080.0, 1440.0, 1800.0, 2160.0].map(auto_scale).to_vec();
         assert!(k.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(panel_width(700.0, 1.0), 350.0);
+    }
+
+    #[test]
+    fn guesses_where_the_typed_address_leads() {
+        let past = ["https://www.twitch.tv/directory", "https://youtube.com/watch?v=1", "vigil://localhost/home.html"];
+        let g = |t: &str| guess(t, past.iter().copied(), "duckduckgo");
+        assert_eq!(g("twi").as_deref(), Some("https://www.twitch.tv/"));
+        assert_eq!(g("YOUT").as_deref(), Some("https://youtube.com/"));
+        assert_eq!(g("steamdb.info/app/730").as_deref(), Some("https://steamdb.info/"));
+        assert_eq!(g("https://a.example/secret?q=1").as_deref(), Some("https://a.example/"), "путь и запрос никуда не уходят");
+        assert_eq!(g("как пройти босса").as_deref(), Some("https://duckduckgo.com/"));
+        assert_eq!((g("t"), g(""), g("vigil://localhost/home.html")), (None, None, None));
     }
 
     #[test]

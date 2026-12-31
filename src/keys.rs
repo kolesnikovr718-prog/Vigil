@@ -42,6 +42,17 @@ pub fn shortcut(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Key> {
     })
 }
 
+/// Как сочетание написано в интерфейсе: в macOS вместо Ctrl работает ⌘.
+pub fn label(s: &str) -> std::borrow::Cow<'_, str> {
+    if !cfg!(target_os = "macos") {
+        return s.into();
+    }
+    const MAC: [(&str, &str); 11] = [
+        ("Ctrl+H", "⌘Y"), ("F12", "⌥⌘I"), ("Alt+←", "⌘["), ("Alt+→", "⌘]"), ("Ctrl+Shift+", "⇧⌘"), ("Ctrl+", "⌘"), ("Alt+", "⌥"), ("Shift+Esc", "⇧Esc"), ("(F5)", "(⌘R)"), ("F11", "⌃⌘F"), ("WebView2", "WebKit"),
+    ];
+    MAC.iter().fold(s.to_string(), |s, (a, b)| s.replace(a, b)).into()
+}
+
 /// Сочетание для всей Windows. Собственные клавиши Vigil и то, без чего нельзя работать, отдавать нельзя.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Combo {

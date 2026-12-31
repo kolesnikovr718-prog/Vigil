@@ -33,6 +33,7 @@ function Pins(root) {
     el.setAttribute('aria-expanded', on);
     go('pin.fold', { id, on });
   }
+  let warm = 0;
   function make(p) {
     const el = h('div.pin', { role: 'treeitem', tabindex: '0', oncontextmenu: e => menu(e, p.id),
       onauxclick: e => { if (e.button === 1 && !p.folder) go('pin.shut', { id: p.id }); },
@@ -45,7 +46,10 @@ function Pins(root) {
         else if (e.key === 'F2') rename(p.id);
         else if (e.key === 'ContextMenu' || e.shiftKey && e.key === 'F10') { const r = el.getBoundingClientRect(); e.preventDefault(); go('menu', { kind: 'pin', tab: p.id, x: r.left + 30, y: r.bottom }); }
       },
-      onpointerdown: e => grab(e, el) });
+      // Пока рука тянется к кнопке, соединение с сайтом уже открывается.
+      onpointerenter: () => { clearTimeout(warm); const u = el.data.url; if (u && !el.data.folder && !el.data.on && !el.data.awake) warm = setTimeout(() => go('warm', { value: u }), 40); },
+      onpointerleave: () => clearTimeout(warm),
+      onpointerdown: e => { if (!e.target.closest('.ear')) grab(e, el); } });
     el.data = p;
     el.pic = p.folder ? icon('folder') : h('img', { alt: '', draggable: false, onerror: () => el.classList.add('bare') });
     el.face = h('span.face', {}, el.pic, !p.folder && h('i', {}));
@@ -82,13 +86,21 @@ function Pins(root) {
         el.title = p.folder ? p.title : `${p.title}\n${p.url}`;
         el.setAttribute('aria-label', p.title);
         if (p.folder) {
+          for (let i = 1; i < 9; i++) for (const e of [el, el.box]) e.classList.toggle('c' + i, i === p.tint);
+          el.classList.toggle('tinted', p.tint > 0);
+          const pic = ICONS[p.glyph] ? p.glyph : 'folder';
+          if (el.glyph !== pic) { el.glyph = pic; el.pic.replaceWith(el.pic = icon(pic)); }
           el.classList.toggle('open', p.open); el.box.classList.toggle('open', p.open); el.setAttribute('aria-expanded', p.open);
         } else {
           if (el.src !== p.icon) { el.src = p.icon; el.classList.toggle('bare', !p.icon); if (p.icon) el.pic.src = p.icon; else el.pic.removeAttribute('src'); }
           el.face.dataset.l = (p.title.match(/[\p{L}\p{N}]/u)?.[0] || '•').toUpperCase();
           for (const c of ['on', 'awake', 'loading', 'live', 'away']) el.classList.toggle(c, !!p[c]);
           el.setAttribute('aria-selected', !!p.on);
-          el.mark.replaceChildren(...(p.muted || p.live ? [icon(p.muted ? 'mute' : 'read')] : []));
+          const ear = p.muted ? 'mute' : p.loud || p.live ? 'sound' : '';
+          if (el.ear !== ear) {
+            el.ear = ear;
+            el.mark.replaceChildren(...(ear ? [iconButton(ear, p.muted ? 'Включить звук' : 'Выключить звук', () => go('tab.mute', { tab: el.data.tab }), 'ear')] : []));
+          }
         }
       }
       // Папка светится, если открытый сайт лежит в ней, а она свёрнута.

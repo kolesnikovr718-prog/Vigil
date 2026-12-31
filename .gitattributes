@@ -1,0 +1,6 @@
+# Одинаковые концы строк на Windows и Mac: иначе git показывал бы правки там, где их нет.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.woff2 binary

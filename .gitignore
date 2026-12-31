@@ -1,0 +1,22 @@
+# Собирается заново
+target/
+/out/
+/stage/
+*.exe
+*.dll
+*.app/
+*.dmg
+*.zip
+
+# Ключи и личные данные: им в репозитории не место
+*.pfx
+*.p12
+*.pem
+*.key
+.env
+passwords.*
+!/ui/passwords.*
+*passwords*.csv
+
+.DS_Store
+Thumbs.db

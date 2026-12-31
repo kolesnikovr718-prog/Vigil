@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Переводчик</title>
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/alegreya-sans-cyrillic-400-normal.woff2"><link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/alegreya-sans-latin-400-normal.woff2"><link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/alegreya-sc-cyrillic-500-normal.woff2">
+<link rel="stylesheet" href="/base.css"><link rel="stylesheet" id="theme" href="/theme.css"></head>
+<body><div class="panel"><header><h1>Переводчик</h1><span id="x"></span></header>
+<div id="ask" class="ask" role="alertdialog" aria-live="assertive" hidden></div>
+<section id="setup" hidden></section>
+<section><button class="btn main listen" id="live" type="button">Переводить видео</button>
+<dl class="session" id="session" hidden></dl>
+<p class="muted" id="status" role="status" style="margin-top:.4rem">По субтитрам видео, а если их нет, на слух. Alt+V</p>
+<p class="note" id="err" role="alert" hidden></p></section>
+<section class="acts" id="acts"></section>
+<section class="chatbox" id="chat" hidden></section>
+<section class="levels" id="levels"></section>
+<section id="opts"></section>
+<section class="log" id="log" aria-live="polite"></section></div>
+<script src="/common.js"></script><script src="/panel.js"></script></body></html>

@@ -1,0 +1,87 @@
+# Сборка, проверка и подпись Vigil. Ничего не публикует: итог лежит в артефактах запуска.
+#
+# Секреты репозитория (Settings → Secrets and variables → Actions, окружение release):
+#   WINDOWS_CERT_PFX       сертификат подписи кода (.pfx) в base64
+#   WINDOWS_CERT_PASSWORD  пароль к нему
+# Запуск по тегу v* считается публичным выпуском: без подписи или при неудачной проверке установщика он завершается ошибкой.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    environment: release
+    env:
+      PUBLIC: ${{ startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Версия
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:PUBLIC -eq 'true' -and "v$v" -ne $env:GITHUB_REF_NAME) { throw "Тег $env:GITHUB_REF_NAME, а в Cargo.toml $v" }
+          "VERSION=$v" >> $env:GITHUB_ENV
+      - name: Проверки
+        run: cargo test --locked
+      - name: Сервис синхронизации
+        run: cargo test --locked --manifest-path sync-server/Cargo.toml
+      - name: Расширения в настоящем WebView2
+        run: cargo test --locked real_webview2 -- --ignored --nocapture
+      - name: Лицензии не устарели
+        run: python scripts/licenses.py --check
+      - name: Сборка
+        run: cargo build --release --locked
+      - name: Подпись Vigil.exe
+        shell: pwsh
+        env:
+          CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./scripts/sign.ps1 -File target/release/vigil.exe -Required:$($env:PUBLIC -eq 'true')
+      - name: Состав поставки
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory stage/Vigil, out | Out-Null
+          # Сборка MSVC содержит загрузчик WebView2 внутри; отдельный WebView2Loader.dll нужен только сборке GNU.
+          Copy-Item target/release/vigil.exe stage/Vigil/Vigil.exe
+          Copy-Item README.md, CHANGELOG.md stage/Vigil/
+          Copy-Item licenses stage/Vigil/licenses -Recurse
+      - name: Загрузчик WebView2 от Microsoft
+        shell: pwsh
+        run: |
+          # Постоянная ссылка Microsoft на Evergreen Bootstrapper. Файл обновляется, поэтому сверяется подпись, а не сумма.
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile stage/webview2.exe
+          $s = Get-AuthenticodeSignature stage/webview2.exe
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "Загрузчик WebView2 подписан не Microsoft: $($s.Status)" }
+      - name: Установщик
+        shell: pwsh
+        env:
+          CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $nsis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $nsis) { $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe' }
+          if (-not (Test-Path $nsis)) { choco install nsis --version=3.11 -y --no-progress; if ($LASTEXITCODE) { throw 'NSIS не установился' } }
+          $root = (Get-Location).Path
+          $sign = "pwsh -NoProfile -File `"$root\scripts\sign.ps1`" -File `"%1`"" + $(if ($env:PUBLIC -eq 'true') { ' -Required' })
+          & $nsis -WX "-DVERSION=$env:VERSION" "-DSOURCE=$root\stage\Vigil" "-DBOOTSTRAP=$root\stage\webview2.exe" "-DOUT=$root\out\Vigil-setup-x64.exe" "-DSIGN=$sign" installer/vigil.nsi
+          if ($LASTEXITCODE) { throw 'Установщик не собрался' }
+          ./scripts/sign.ps1 -File out/Vigil-setup-x64.exe -Required:$($env:PUBLIC -eq 'true')
+      - name: Проверка установщика на этой Windows
+        shell: pwsh
+        run: ./scripts/test-installer.ps1 -Setup out/Vigil-setup-x64.exe -Clean -Signed:$($env:PUBLIC -eq 'true')
+      - name: Архив и суммы
+        shell: pwsh
+        run: |
+          Compress-Archive stage/Vigil out/Vigil-windows-x64.zip
+          ./scripts/sums.ps1 -Dir out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ startsWith(github.ref, 'refs/tags/') && 'Vigil-signed' || 'Vigil-test-build' }}
+          path: out/

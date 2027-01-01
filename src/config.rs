@@ -20,7 +20,7 @@ pub struct Settings {
     pub stage: Stage,
 }
 
-const VERSION: u32 = 16;
+const VERSION: u32 = 17;
 
 fn none() -> u32 {
     0
@@ -473,6 +473,8 @@ pub struct General {
     pub search: String,
     pub restore: bool,
     pub bookmarks: Vec<Mark>,
+    /// Сайты, закреплённые на домашней странице. Пока человек их не трогал, там стоят первые закладки.
+    pub tiles: Option<Vec<Tile>>,
     /// Растёт с каждым обменом. По нему видно, что файл настроек восстановлен из старой копии.
     pub sync_rev: u64,
     /// Предлагать сохранять пароли.
@@ -493,6 +495,44 @@ pub struct General {
     pub tray_known: bool,
     /// auto | ru | en
     pub lang: String,
+}
+
+/// Плитка домашней страницы.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tile {
+    pub title: String,
+    pub url: String,
+}
+
+/// Сколько сайтов помещается на домашней странице.
+pub const TILES: usize = 32;
+
+impl General {
+    /// Плитки, которые человек видит сейчас.
+    pub fn tiles(&self) -> Vec<Tile> {
+        self.tiles.clone().unwrap_or_else(|| self.bookmarks.iter().filter(|b| !b.is_folder()).take(16).map(|b| Tile { title: b.title.clone(), url: b.url.clone() }).collect())
+    }
+}
+
+/// Список плиток, присланный страницей: только сайты, без повторов и пустых названий.
+fn tidy(list: Vec<Tile>) -> Result<Vec<Tile>, String> {
+    let mut out: Vec<Tile> = vec![];
+    for t in list {
+        let u = t.url.trim();
+        if !(u.starts_with("https://") || u.starts_with("http://")) || u.len() > 4000 || u.split_once("://").is_none_or(|x| x.1.starts_with('/') || x.1.is_empty()) {
+            return Err("нужен адрес сайта, например twitch.tv".into());
+        }
+        if out.iter().any(|o| o.url == u) {
+            return Err("этот сайт уже закреплён".into());
+        }
+        let name: String = t.title.trim().chars().take(100).collect();
+        out.push(Tile { title: if name.is_empty() { crate::shield::host(u).trim_start_matches("www.").to_string() } else { name }, url: u.into() });
+    }
+    if out.len() > TILES {
+        return Err(format!("на главной помещается до {TILES} сайтов"));
+    }
+    Ok(out)
 }
 
 /// Что стирать при каждом закрытии.
@@ -531,12 +571,14 @@ impl Default for General {
             zoom: BTreeMap::new(),
             sites: BTreeMap::new(),
             wipe: Wipe::default(),
-            page_text: true,
+            // В тексте открытой почты и переписки бывает личное: запоминаем его только по просьбе.
+            page_text: false,
             updates: true,
             doh: Doh::default(),
             tray: false,
             tray_known: false,
             lang: "auto".into(),
+            tiles: None,
             bookmarks: vec![
                 l(1, "Twitch", "https://www.twitch.tv/"),
                 l(2, "YouTube", "https://www.youtube.com/"),
@@ -694,6 +736,10 @@ impl Settings {
             }
         }
         // Файл более новой версии остаётся со своим номером: иначе её переносы не сработали бы при возвращении.
+        if version < 17 && s["general"].is_object() {
+            // Раньше текст страниц запоминался без спроса. Накопленное Vigil сотрёт при запуске.
+            s["general"]["page_text"] = json!(false);
+        }
         if version < VERSION as u64 {
             s["version"] = json!(VERSION);
         }
@@ -719,7 +765,11 @@ impl Settings {
             return Err("нужен адрес сервера вида https://dns.example/dns-query".into());
         }
         *cur = value;
-        *self = serde_json::from_value(root).map_err(|e| format!("{path}: {e}"))?;
+        let mut new: Self = serde_json::from_value(root).map_err(|e| format!("{path}: {e}"))?;
+        if path == "general.tiles" {
+            new.general.tiles = new.general.tiles.map(tidy).transpose()?;
+        }
+        *self = new;
         Ok(())
     }
 }
@@ -837,6 +887,21 @@ pub mod secret {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tiles_start_as_bookmarks_and_then_live_on_their_own() {
+        let mut s = Settings::default();
+        assert_eq!(s.general.tiles().iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Twitch", "YouTube", "Steam", "SteamDB", "ProtonDB"]);
+        s.set("general.tiles", json!([{"title": " Kick ", "url": "https://kick.com/"}, {"title": "", "url": "https://www.faceit.com/ru"}])).unwrap();
+        s.general.bookmarks.clear();
+        assert_eq!(s.general.tiles().iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Kick", "faceit.com"]);
+        for bad in [json!([{"url": "javascript:alert(1)"}]), json!([{"url": "https://"}]), json!([{"url": "https:///x"}]), json!([{"url": "https://a.b"}, {"url": "https://a.b"}]), json!("x")] {
+            assert!(s.set("general.tiles", bad).is_err());
+        }
+        assert_eq!(s.general.tiles().len(), 2, "плохой список прежний не портит");
+        s.set("general.tiles", json!([])).unwrap();
+        assert!(s.general.tiles().is_empty(), "убрали все: закладки назад не лезут");
+    }
 
     #[test]
     fn set_changes_one_field_and_rejects_bad_types() {

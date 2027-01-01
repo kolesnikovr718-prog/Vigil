@@ -32,8 +32,7 @@ const blocks = {
     });
     return el;
   },
-  bookmarks: s => { const m = s.general.bookmarks.filter(b => b.url); return !m.length ? h('section.block', {}, blank('star', 'Закладок пока нет', 'Сохраните сайты, которые открываете чаще всего: они будут стоять здесь.', 'Добавить закладку', '/bookmarks.html#new')) : h('nav.block.marks', { 'aria-label': 'Закладки' }, m.slice(0, 16).map(b => h('a', { href: b.url, title: b.url }, face(b), h('span', { 'data-raw': '' }, b.title))),
-    m.length > 16 && h('a', { href: '/bookmarks.html' }, h('span.sitepic', {}, icon('star')), h('span', {}, `Все: ${m.length}`))); },
+  bookmarks: s => tiles(s),
   patches: () => fill('Свежие патчи', '/patches.html', 'Все патчи', 'patches', 'low', d =>
     d.items.length ? h('div', {}, d.items.slice(0, 4).map(patchRow)) : d.errors[0] ? h('p.muted', {}, d.errors[0]) : blank('bolt', 'Патчей пока нет', 'Добавьте игры, и их патчи появятся здесь.', 'Добавить игру', '/games.html#new')),
   games: () => {
@@ -84,6 +83,76 @@ const blocks = {
     return el;
   },
 };
+// ---------- свои сайты ----------
+let editing = null; // номер плитки в правке, -1 — новая
+/** Пока человек ничего не менял, здесь стоят первые закладки. С первой правкой список становится своим, и закладки его больше не трогают. */
+const pinned = s => s.general.tiles || s.general.bookmarks.filter(b => b.url).slice(0, 16).map(b => ({ title: b.title, url: b.url }));
+const address = v => { v = v.trim(); return !v || /^[a-z][a-z\d+.-]*:/i.test(v) && !/^[^/]+:\d/.test(v) ? v : 'https://' + v; };
+function tiles(s) {
+  const nav = h('nav.sites', { 'aria-label': 'Мои сайты' }), el = h('section.block.marks', {}, nav), list = pinned(s);
+  const put = next => {
+    // Новый список придёт раньше ответа, и форма к тому времени уже должна быть закрыта.
+    const was = editing;
+    editing = null;
+    return vigil.set('general.tiles', next).catch(e => { editing = was; throw e; });
+  };
+  const again = () => freshTiles(S);
+  const open = i => { editing = i; again().querySelector('.siteform input')?.focus(); };
+  const shut = () => { editing = null; again(); };
+  // Перестановка мышью: плитка идёт за курсором, соседи уступают место.
+  const carry = (box, e) => {
+    if (e.button || e.target.closest('button')) return;
+    const x0 = e.clientX, y0 = e.clientY, was = [...nav.children];
+    let on = false, dx = 0, dy = 0;
+    const glide = f => { const at = new Map([...nav.children].map(c => [c, c.getBoundingClientRect()])); f(); if (!calm()) for (const [c, r] of at) { const n = c.getBoundingClientRect(); if (c !== box && (r.x !== n.x || r.y !== n.y)) c.animate([{ transform: `translate(${r.x - n.x}px,${r.y - n.y}px)` }, { transform: 'none' }], { duration: 220, easing: EASE }); } };
+    const move = m => {
+      if (!on) { if (Math.hypot(m.clientX - x0, m.clientY - y0) < 6) return; on = true; box.setPointerCapture(e.pointerId); const r = box.getBoundingClientRect(); dx = x0 - r.x; dy = y0 - r.y; box.classList.add('carried'); document.body.classList.add('moving'); }
+      const all = [...nav.querySelectorAll('.site')], to = all.find(c => { const r = c.getBoundingClientRect(); return c !== box && m.clientX > r.left && m.clientX < r.right && m.clientY > r.top && m.clientY < r.bottom; });
+      if (to) glide(() => all.indexOf(to) > all.indexOf(box) ? to.after(box) : to.before(box));
+      box.style.transform = 'none';
+      const r = box.getBoundingClientRect();
+      box.style.transform = `translate(${m.clientX - dx - r.x}px,${m.clientY - dy - r.y}px)`;
+    };
+    const end = () => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      if (!on) return;
+      box.style.transform = ''; box.classList.remove('carried'); document.body.classList.remove('moving');
+      // Отпускание кнопки не должно открыть сайт.
+      const eat = c => { if (box.contains(c.target)) { c.preventDefault(); c.stopPropagation(); } };
+      addEventListener('click', eat, true);
+      setTimeout(() => removeEventListener('click', eat, true), 50);
+      const next = [...nav.querySelectorAll('.site')].map(c => list[was.indexOf(c)]);
+      if (next.some((t, i) => t !== list[i])) put(next).then(again, () => again());
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  };
+  const shift = (i, d) => { const to = i + d, next = [...list]; if (!next[to]) return; [next[i], next[to]] = [next[to], next[i]]; put(next).then(() => again().querySelectorAll('.siteedit')[to]?.focus(), () => {}); };
+  nav.append(...list.map((b, i) => {
+    const box = h('div.site' + (editing === i ? '.on' : ''), {}, h('a', { href: b.url, title: b.url, draggable: false }, face(b), h('span', { 'data-raw': '' }, b.title)),
+      h('button.siteedit', { type: 'button', title: 'Изменить или убрать', 'aria-label': T('Изменить: {}', b.title), onclick: () => editing === i ? shut() : open(i), onkeydown: e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); shift(i, d); } } }, icon('menu')));
+    box.addEventListener('pointerdown', e => carry(box, e));
+    return box;
+  }), list.length < 32 && h('button.siteadd', { type: 'button', onclick: () => editing === -1 ? shut() : open(-1) }, h('span.sitepic', {}, icon('plus')), h('span', {}, 'Добавить')));
+  if (editing !== null && (editing === -1 || list[editing])) {
+    const old = list[editing], url = h('input', { value: old?.url || '', placeholder: 'Адрес, например twitch.tv', 'aria-label': 'Адрес сайта', spellcheck: false }), name = h('input', { value: old?.title || '', placeholder: 'Название, можно не заполнять', 'aria-label': 'Название', maxLength: 100 }), bad = h('p.note', { role: 'alert', hidden: true });
+    el.append(h('form.siteform', { onsubmit: async e => {
+      e.preventDefault();
+      const t = { title: name.value.trim(), url: address(url.value) }, next = [...list];
+      try { const u = new URL(t.url); t.url = u.href; if (!t.title) t.title = u.hostname.replace(/^www\./, ''); } catch { /* об адресе скажет браузер */ }
+      editing === -1 ? next.push(t) : next.splice(editing, 1, t);
+      try { await put(next); again(); } catch (x) { bad.textContent = x.message; bad.hidden = false; url.focus(); }
+    }, onkeydown: e => { if (e.key === 'Escape') shut(); } }, url, name, h('div.btns', {}, h('button.btn.main', { type: 'submit' }, old ? 'Сохранить' : 'Добавить'),
+      old && h('button.btn', { type: 'button', onclick: () => put(list.filter((_, i) => i !== editing)).then(again, () => {}) }, 'Убрать с главной'), h('button.btn', { type: 'button', onclick: shut }, 'Отмена')), bad));
+  }
+  return el;
+}
+function freshTiles(s) {
+  const x = tiles(s);
+  x.dataset.block = 'bookmarks';
+  x.append(mover(x, 'bookmarks'));
+  main.querySelector('[data-block=bookmarks]').replaceWith(x);
+  return x;
+}
 let D = null;
 const seen = {}, places = {};
 const keep = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch { return ''; } };
@@ -169,14 +238,18 @@ function patchRow(p) {
   return h('a.patchrow', { href: `/patches.html#${p.gid}` }, h('b', {}, p.game), h('span', {}, p.title),
     h('span.sum', {}, p.mine.length > 0 && h('span.count.me', { title: 'Изменений для вас' }, `Для вас: ${p.mine.length}`), c('buff', p.buffs, 'усилений'), c('nerf', p.nerfs, 'ослаблений'), c('fix', p.fixes, 'исправлений'), h('span', {}, ago(p.time))));
 }
-let shown = '', S = null;
-const keyOf = s => JSON.stringify([s.theme.home_blocks, s.general.bookmarks, s.news.games, s.news.feeds]);
-const NAMES = { search: 'Поиск', today: 'Сводка дня', bookmarks: 'Закладки', games: 'Игры', patches: 'Патчи', recent: 'Продолжить' };
+let shown = '', restShown = '', S = null;
+const keyOf = s => JSON.stringify([s.theme.home_blocks, s.general.tiles, s.general.tiles ? 0 : s.general.bookmarks, s.news.games, s.news.feeds]);
+const restOf = s => JSON.stringify([s.theme.home_blocks, s.news.games, s.news.feeds]);
+const NAMES = { search: 'Поиск', today: 'Сводка дня', bookmarks: 'Мои сайты', games: 'Игры', patches: 'Патчи', recent: 'Продолжить' };
 function draw(s) {
   S = s;
-  const key = keyOf(s);
+  const key = keyOf(s), rest = restOf(s);
+  // Поменялись только плитки: остальная страница остаётся на месте.
+  const box = rest === restShown && key !== shown && main.querySelector('[data-block=bookmarks]');
+  if (box && !document.body.classList.contains('moving')) { shown = key; return void freshTiles(s); }
   if (key === shown || document.body.classList.contains('moving')) return;
-  shown = key;
+  shown = key; restShown = rest;
   main.replaceChildren(...s.theme.home_blocks.map(b => {
     const el = blocks[b]?.(s);
     if (el && NAMES[b]) { el.dataset.block = b; el.append(mover(el, b)); }
@@ -198,7 +271,7 @@ function store() {
   // Сводка живёт в углу, а выключенные блоки не видны: их места в списке не меняются.
   let i = 0;
   S.theme.home_blocks = all.map(b => order.includes(b) ? order[i++] : b);
-  shown = keyOf(S);
+  shown = keyOf(S); restShown = restOf(S);
   vigil.set('theme.home_blocks', S.theme.home_blocks);
 }
 function mover(el, b) {

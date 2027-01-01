@@ -66,7 +66,7 @@ mod imp {
     use std::sync::atomic::Ordering;
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0};
-    use windows::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_SZ};
     use std::sync::{Condvar, Mutex, OnceLock};
     use std::time::{Duration, Instant};
     use tao::platform::windows::WindowExtWindows;
@@ -88,7 +88,7 @@ mod imp {
     use crate::keys::{page_shortcut, shortcut};
 
     /// `keys` — вкладка отдельного окна или страницы, к которой относятся сочетания.
-    pub fn attach(w: &WebView, tab: Option<u32>, keys: Option<u32>, proxy: &EventLoopProxy<UserEvent>, tracking: &str, shield: &Arc<Shield>, by_user: &Arc<AtomicBool>, passwords: bool) {
+    pub fn attach(w: &WebView, tab: Option<u32>, keys: Option<u32>, proxy: &EventLoopProxy<UserEvent>, tracking: &str, shield: &Arc<Shield>, by_user: &Arc<AtomicBool>) {
         let mut token = 0i64;
         // SAFETY: вызовы идут из потока окна; WebView2 удерживает обработчики сам.
         unsafe {
@@ -147,7 +147,7 @@ mod imp {
                 // Объектов программы мы страницам не даём, и пусть это останется невозможным.
                 let _ = s.SetAreHostObjectsAllowed(false);
             }
-            set_passwords(w, passwords);
+            own_passwords(w);
             if let Some(id) = tab {
                 basics(w, id, proxy, by_user, &mut token);
                 guard(w, id, proxy.clone(), shield.clone(), &mut token);
@@ -293,14 +293,96 @@ mod imp {
         }
     }
 
-    /// Сохранение паролей и адресов средствами движка: они шифруются под учётную запись Windows.
-    pub fn set_passwords(w: &WebView, on: bool) {
+    /// Пароли хранит сам Vigil, поэтому движок своих вопросов не задаёт. Что он запомнил раньше, он по-прежнему подставляет.
+    fn own_passwords(w: &WebView) {
         // SAFETY: вызов из потока окна.
         unsafe {
             if let Ok(s) = w.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings4>()) {
-                let _ = s.SetIsPasswordAutosaveEnabled(on);
+                let _ = s.SetIsPasswordAutosaveEnabled(false);
             }
         }
+    }
+
+    /// Windows Hello или PIN-код: убеждаемся, что пароль просит хозяин компьютера. Ok(false) — проверять нечем.
+    pub fn prove(w: &Window, why: &str, done: impl FnOnce(std::result::Result<bool, String>) + Send + 'static) {
+        use windows::Security::Credentials::UI::{UserConsentVerificationResult as R, UserConsentVerifier};
+        use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+        let ask = || -> windows_core::Result<windows_future::IAsyncOperation<R>> {
+            let f = windows_core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
+            // SAFETY: окно живо, вызов из его потока.
+            unsafe { f.RequestVerificationForWindowAsync(HWND(w.hwnd() as *mut _), &HSTRING::from(why)) }
+        };
+        let op = ask();
+        std::thread::spawn(move || {
+            init_com();
+            done(match op.and_then(|o| o.join()) {
+                Ok(R::Verified) => Ok(true),
+                Ok(R::DeviceNotPresent | R::NotConfiguredForUser | R::DisabledByPolicy) | Err(_) => Ok(false),
+                Ok(R::DeviceBusy) => Err("Windows Hello сейчас занят. Попробуйте ещё раз".into()),
+                Ok(_) => Err("Windows не подтвердила, что это вы".into()),
+            })
+        });
+    }
+
+    fn reg_text(root: HKEY, key: &str) -> Option<String> {
+        let mut b = [0u16; 1024];
+        let mut n = std::mem::size_of_val(&b) as u32;
+        // SAFETY: размер буфера передан в байтах.
+        let r = unsafe { RegGetValueW(root, &HSTRING::from(key), None, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n)) };
+        r.is_ok().then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]))
+    }
+
+    /// Установленные браузеры: номер, как в переносе данных, и программа. Список ведёт сама Windows.
+    pub fn browsers() -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = vec![];
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            for base in [r"SOFTWARE\Clients\StartMenuInternet", r"SOFTWARE\WOW6432Node\Clients\StartMenuInternet"] {
+                let mut k = HKEY::default();
+                // SAFETY: ключ закрывается ниже, буфер имени живёт до конца вызова.
+                if unsafe { RegOpenKeyExW(root, &HSTRING::from(base), None, KEY_READ, &mut k) }.is_err() {
+                    continue;
+                }
+                for i in 0..64 {
+                    let (mut b, mut n) = ([0u16; 256], 256u32);
+                    if unsafe { RegEnumKeyExW(k, i, Some(windows_core::PWSTR(b.as_mut_ptr())), &mut n, None, None, None, None) }.is_err() {
+                        break;
+                    }
+                    let name = String::from_utf16_lossy(&b[..n as usize]);
+                    let Some(cmd) = reg_text(root, &format!(r"{base}\{name}\shell\open\command")) else { continue };
+                    let exe = match cmd.strip_prefix('"') {
+                        Some(r) => r.split('"').next().unwrap_or("").to_string(),
+                        None => cmd,
+                    };
+                    if let Some(id) = crate::import::browser_id(&exe).filter(|id| out.iter().all(|o| o.0 != *id) && std::path::Path::new(&exe).is_file()) {
+                        out.push((id.into(), exe));
+                    }
+                }
+                unsafe {
+                    let _ = RegCloseKey(k);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn run_browser(exe: &str) -> std::result::Result<(), String> {
+        std::process::Command::new(exe).spawn().map(|_| ()).map_err(|_| "браузер не запустился. Откройте его сами".into())
+    }
+
+    /// Папки, куда обычно сохраняют файлы. «Загрузки» первые.
+    pub fn usual_folders() -> Vec<std::path::PathBuf> {
+        [FOLDERID_Downloads, FOLDERID_Documents, FOLDERID_Desktop]
+            .iter()
+            .filter_map(|id| {
+                // SAFETY: строку выделяет Windows, освобождаем её сами.
+                unsafe {
+                    let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+                    let s = p.to_string().ok();
+                    windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                    s.map(Into::into)
+                }
+            })
+            .collect()
     }
 
     thread_local! {
@@ -1125,9 +1207,17 @@ mod imp {
 
     /// Окно выбора файла игры. Вызывать не из потока окна.
     pub fn pick_exe() -> Option<String> {
+        pick_file(crate::tongue::t("Игра"), "exe", crate::tongue::t("Выберите файл игры"))
+    }
+
+    pub fn pick_csv() -> Option<String> {
+        pick_file(crate::tongue::t("Файл с паролями"), "csv", crate::tongue::t("Выберите файл с паролями"))
+    }
+
+    fn pick_file(kind: &str, ext: &str, title: &str) -> Option<String> {
         let mut buf = [0u16; 2048];
-        let filter: Vec<u16> = format!("{} (*.exe)\0*.exe\0\0", crate::tongue::t("Игра")).encode_utf16().collect();
-        let title = HSTRING::from(crate::tongue::t("Выберите файл игры"));
+        let filter: Vec<u16> = format!("{kind} (*.{ext})\0*.{ext}\0\0").encode_utf16().collect();
+        let title = HSTRING::from(title);
         let mut o = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             lpstrFilter: windows_core::PCWSTR(filter.as_ptr()),
@@ -1625,10 +1715,34 @@ mod imp {
 mod imp {
     use super::*;
     #[cfg(target_os = "macos")]
-    pub use super::mac::{capture, paper, quiet_restart, words, guard, hears, load_ended, load_started, prepare_rules, recognize, site_page, sound_pid, tight, tray, yield_cpu, control_download, devtools, find, register_browser, free_space, steam_installed, open_steam, game_running, processes, pick_exe, pick_folder, extension, speaks_russian, adopt, alert, attach, audible, shoot, clear_data, close_others, confirm, erase, measure, open_file, peak, pid, raise, set_muted, toast, Frames};
+    pub use super::mac::{capture, paper, quiet_restart, words, guard, hears, load_ended, load_started, prepare_rules, recognize, site_page, sound_pid, tight, tray, yield_cpu, control_download, devtools, find, register_browser, free_space, steam_installed, open_steam, game_running, processes, pick_exe, pick_csv, pick_folder, prove, browsers, run_browser, usual_folders, extension, speaks_russian, adopt, alert, attach, audible, shoot, clear_data, close_others, confirm, erase, measure, open_file, peak, pid, raise, set_muted, toast, Frames};
     #[cfg(not(target_os = "macos"))]
-    pub fn attach(_: &WebView, _: Option<u32>, _: Option<u32>, _: &EventLoopProxy<UserEvent>, _: &str, _: &Arc<Shield>, _: &Arc<AtomicBool>, _: bool) {}
-    pub fn set_passwords(_: &WebView, _: bool) {}
+    pub fn attach(_: &WebView, _: Option<u32>, _: Option<u32>, _: &EventLoopProxy<UserEvent>, _: &str, _: &Arc<Shield>, _: &Arc<AtomicBool>) {}
+    /// Для разработки: ответ подсказывает переменная.
+    #[cfg(not(target_os = "macos"))]
+    pub fn prove(_: &Window, _: &str, done: impl FnOnce(Result<bool, String>) + Send + 'static) {
+        done(match std::env::var("VIGIL_TEST_PROVE").as_deref() {
+            Ok("no") => Err("система не подтвердила, что это вы".into()),
+            Ok("none") => Ok(false),
+            _ => Ok(true),
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn browsers() -> Vec<(String, String)> {
+        std::env::var("VIGIL_TEST_INSTALLED").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(|s| (s.into(), "/bin/true".into())).collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn run_browser(exe: &str) -> Result<(), String> {
+        std::process::Command::new(exe).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn usual_folders() -> Vec<std::path::PathBuf> {
+        vec![std::env::var_os("VIGIL_TEST_DOWNLOADS").map(Into::into).unwrap_or_else(std::env::temp_dir)]
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn pick_csv() -> Option<String> {
+        std::env::var("VIGIL_TEST_CSV").ok()
+    }
     pub fn loader_version() -> String {
         String::new()
     }

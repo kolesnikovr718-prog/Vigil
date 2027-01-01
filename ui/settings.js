@@ -95,7 +95,7 @@ function palette(d) {
 function look() {
   const p = info.presets.find(x => x.id === S.theme.preset) || info.presets[0], keys = ['bg', 'surface', 'text', 'accent', 'glass'];
   const names = ['Фон', 'Панели', 'Текст', 'Акцент', 'Второй цвет'];
-  const all = { search: 'Поиск', today: 'Сводка дня', bookmarks: 'Закладки', games: 'Игры', recent: 'Продолжить', patches: 'Патчи', news: 'Сводка новостей' }, on = S.theme.home_blocks;
+  const all = { search: 'Поиск', today: 'Сводка дня', bookmarks: 'Мои сайты', games: 'Игры', recent: 'Продолжить', patches: 'Патчи', news: 'Сводка новостей' }, on = S.theme.home_blocks;
   const move = (i, d) => { const a = [...on]; [a[i], a[i + d]] = [a[i + d], a[i]]; put('theme.home_blocks', a, true); };
   const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, onchange: e => {
     const f = e.target.files[0]; if (!f) return;
@@ -243,7 +243,7 @@ function privacy() {
     g.doh.mode !== 'off' && opt('Сервер', g.doh.mode === 'secure' ? 'Если сервер недоступен, сайты не откроются' : '', h('select', { onchange: e => e.target.value ? put('general.doh.url', e.target.value, true) : put('general.doh.url', 'https://dns.example/dns-query', true) }, [...DOH, ['', 'Свой']].map(([a, b]) => h('option', { value: a, selected: own ? !a : a === g.doh.url }, b)))),
     g.doh.mode !== 'off' && own && text('general.doh.url', 'Адрес сервера', 'Начинается с https://'),
     h('h3', {}, 'Поиск по истории'),
-    flip('general.page_text', 'Искать по тексту прочитанных страниц', 'Текст хранится только на этом компьютере. Приватные вкладки и страницы с полем пароля не запоминаются. Если выключить, накопленное сотрётся'),
+    flip('general.page_text', 'Искать по тексту прочитанных страниц', 'Текст хранится на этом компьютере без шифрования, туда может попасть открытая почта и переписка. Приватные вкладки и страницы с полем пароля не запоминаются. Если выключить, накопленное сотрётся'),
     h('h3', {}, 'Стирать при каждом закрытии'),
     box('history', 'Историю и список загрузок', 'Открытые вкладки сохранятся, если включено их восстановление'), box('cookies', 'Файлы cookie и данные сайтов', 'Каждый раз придётся входить в аккаунты заново'), box('cache', 'Кэш', 'Сайты будут открываться медленнее'),
   ];
@@ -253,7 +253,7 @@ const general = () => section('general', 'Общее',
   flip('general.tray', 'Прятать в трей вместо закрытия', 'Крестик убирает окно, а Vigil продолжает сообщать о патчах, скидках и эфирах. Закрыть совсем: меню или правая кнопка по значку'),
   pick('general.search', 'Поиск', '', [['google', 'Google'], ['yandex', 'Яндекс'], ['duckduckgo', 'DuckDuckGo'], ['bing', 'Bing']]),
   flip('general.restore', 'Открывать вкладки прошлого раза', ''),
-  opt('Перенос из другого браузера', 'Закладки и история из Firefox, Chrome, Edge, Яндекса, Opera', h('a.btn', { href: '/import.html', style: 'text-decoration:none;text-align:center' }, 'Перенести')),
+  opt('Перенос из другого браузера', 'Закладки, история и пароли из Opera, Opera GX, Chrome, Edge, Firefox, Яндекса и других', h('a.btn', { href: '/import.html', style: 'text-decoration:none;text-align:center' }, 'Перенести')),
   opt('Основной браузер', MAC ? 'macOS спросит, заменить ли браузер' : 'Windows откроет свои настройки, где нужно выбрать Vigil', btn('Сделать основным', () => vigil.call('default.browser').catch(e => toast(e.message)))),
   h('p.muted', { style: 'margin-top:1rem' }, `Vigil ${info.version}. Данные браузера: ${info.folder}`),
   info.engine && h('p.muted', {}, MAC ? `Движок WebKit ${info.engine}, обновляется вместе с macOS.` : `Движок WebView2 Runtime ${info.engine}, обновляется вместе с Windows.` + (info.loader ? ` WebView2Loader.dll ${info.loader}.` : '')),
@@ -322,8 +322,9 @@ function resync() { const e = document.getElementById('sync'); if (e && !e.conta
 vigil.listen('sync', s => { const was = Y?.stage; Y = s; if (s.stage === 'review' && was !== 'review' && !wait) return void act('sync', {}, look2); if (!wait && !document.getElementById('sync')?.contains(document.activeElement?.closest('form'))) resync(); });
 const wipe = { history: true, cookies: false, cache: true, passwords: false };
 const data = () => section('data', 'Личные данные',
-  flip('general.passwords', 'Предлагать сохранять пароли', 'Пароли и адреса хранит движок Windows, зашифрованными на этом компьютере'),
-  opt('Данные из другого браузера', 'Закладки, история и поисковик. Можно и файлом HTML', h('a.btn', { href: '/import.html', style: 'text-decoration:none;text-align:center' }, 'Перенести')),
+  flip('general.passwords', 'Предлагать сохранять пароли', 'Пароли лежат в Vigil зашифрованными и на другом компьютере не откроются'),
+  opt('Сохранённые пароли', 'Посмотреть, изменить, добавить свои или сохранить все в файл', h('a.btn', { href: '/passwords.html', style: 'text-decoration:none;text-align:center' }, 'Открыть')),
+  opt('Данные из другого браузера', 'Закладки, история, поисковик и пароли', h('a.btn', { href: '/import.html', style: 'text-decoration:none;text-align:center' }, 'Перенести')),
   ...privacy().flat().filter(Boolean),
   h('h3', {}, 'Удалить данные браузера'),
   ...[['history', 'История посещений и список загрузок', 'Скачанные файлы останутся'], ['cookies', 'Файлы cookie и данные сайтов', 'Вы выйдете из аккаунтов на сайтах'], ['cache', 'Кэш', 'Сайты в первый раз откроются медленнее'], ['passwords', 'Сохранённые пароли и адреса', '']]

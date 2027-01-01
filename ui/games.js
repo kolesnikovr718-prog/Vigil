@@ -1,7 +1,23 @@
 'use strict';
 const main = document.getElementById('main');
 const btn = (t, f, cls = '') => h('button.btn' + cls, { type: 'button', onclick: f }, t);
-const KIND = { hero: 'Герой', class: 'Класс', weapon: 'Оружие', item: 'Предмет', mode: 'Режим или карта', term: 'Свой термин' };
+const KIND = { hero: 'Герой', class: 'Класс', weapon: 'Оружие', item: 'Предмет', mode: 'Режим или карта', term: 'Своё слово' };
+// Что бывает в патчах именно этой игры: о чём подсказать, пример и виды. Для незнакомой игры видов нет, остаётся своё слово.
+const ABOUT = {
+  cs2: ['Оружие, гранаты, карты и режимы', 'AWP', { weapon: 'Оружие', item: 'Снаряжение', mode: 'Карта или режим' }],
+  dota2: ['Герои, предметы и режимы', 'Pudge', { hero: 'Герой', item: 'Предмет', mode: 'Режим' }],
+  lol: ['Чемпионы, предметы и режимы', 'Ясуо', { hero: 'Чемпион', item: 'Предмет', mode: 'Режим' }],
+  valorant: ['Агенты, оружие, карты и режимы', 'Jett', { hero: 'Агент', weapon: 'Оружие', mode: 'Карта или режим' }],
+  apex: ['Легенды, оружие, карты и режимы', 'Wraith', { hero: 'Легенда', weapon: 'Оружие', mode: 'Карта или режим' }],
+  poe2: ['Классы, предметы, камни умений и механики лиги', 'Ведьма', { class: 'Класс', item: 'Предмет или камень', mode: 'Механика лиги' }],
+  souls: ['Оружие, заклинания, предметы и боссы', 'Маления', { weapon: 'Оружие', item: 'Предмет или заклинание', hero: 'Босс' }],
+  minecraft: ['Блоки, предметы, мобы и режимы', 'Крипер', { item: 'Блок или предмет', hero: 'Моб', mode: 'Режим' }],
+  wow: ['Классы, предметы, подземелья и рейды', 'Маг', { class: 'Класс', item: 'Предмет', mode: 'Подземелье или рейд' }],
+  overwatch: ['Герои, карты и режимы', 'Genji', { hero: 'Герой', mode: 'Карта или режим' }],
+  fortnite: ['Оружие, предметы и режимы', 'Zero Build', { weapon: 'Оружие', item: 'Предмет', mode: 'Режим' }],
+  pubg: ['Оружие, снаряжение и карты', 'M416', { weapon: 'Оружие', item: 'Снаряжение', mode: 'Карта или режим' }],
+  tarkov: ['Оружие, снаряжение, боссы и локации', 'Тагилла', { weapon: 'Оружие', item: 'Снаряжение', hero: 'Босс', mode: 'Локация' }],
+};
 let D, error = '', note = null, hints = {}, adding = location.hash === '#new', lib = null, typed = {};
 const run = p => p.then(d => { error = ''; if (d?.games) D = d; draw(); return d; }, e => { error = e.message; draw(); });
 const update = (id, to) => run(vigil.call('game.update', { value: id, to }));
@@ -96,25 +112,36 @@ function patchBlock(g) {
     STATE[s.state](s) && h(s.state === 'error' ? 'p.note' : 'p.muted', { role: 'status' }, STATE[s.state](s)),
     list.length > 0 && h('p.muted', {}, h('a', { href: `/patches.html?game=${g.id}` }, 'Все патчи игры')));
 }
+const sort = {};
 function interests(g) {
-  const all = hints[g.id], save = l => update(g.id, { interests: l });
-  if (!all) { hints[g.id] = []; vigil.call('game.hints', { value: g.name }).then(x => { hints[g.id] = x; draw(); }); }
-  const id = 'dl' + g.id, t = field('i' + g.id, { placeholder: 'Например: AWP, авик', 'aria-label': 'Что отслеживать' });
+  const known = hints[g.id], all = known?.list, save = l => update(g.id, { interests: l });
+  if (!known) { hints[g.id] = { list: [] }; vigil.call('game.hints', { value: g.name }).then(x => { hints[g.id] = x; draw(); }, () => {}); }
+  const [what, eg, kinds] = ABOUT[known?.game] || [];
+  const id = 'dl' + g.id, t = field('i' + g.id, { placeholder: eg ? T('Например: {}', T(eg)) : 'Слово или название из патча', 'aria-label': 'Что отслеживать' });
   t.setAttribute('list', id);
   const low = s => s.toLowerCase().trim(), hint = s => (all || []).find(x => low(x[1]) === low(s) || low(x[2]) === low(s));
-  const kind = h('select', { 'aria-label': 'Вид' }, Object.entries(KIND).map(([a, b]) => h('option', { value: a, selected: a === 'term' }, b)));
-  t.addEventListener('input', () => { const x = hint(t.value); if (x) kind.value = x[0]; });
+  const label = k => kinds?.[k] || KIND[k] || KIND.term;
+  // Вид выбирают кнопками: их немного, и все сразу видны. Имя из словаря ставит его само.
+  const pick = k => { sort[g.id] = k; for (const b of row.children) b.setAttribute('aria-checked', String(b.dataset.kind === k)); };
+  const row = h('div.topics', { role: 'radiogroup', 'aria-label': 'Вид', hidden: !kinds }, Object.entries({ ...kinds, term: KIND.term }).map(([k, name]) => {
+    const b = h('button', { type: 'button', role: 'radio', onclick: () => pick(k) }, name);
+    b.dataset.kind = k;
+    return b;
+  }));
+  pick(sort[g.id] || 'term');
+  t.addEventListener('input', () => { const x = hint(t.value); if (x) pick(x[0]); });
   return h('section.tile', {}, h('h2', {}, 'Что для меня важно'),
-    h('p.muted', {}, 'Герои, классы, оружие, предметы, режимы или свои слова. Совпавшие изменения попадут в «Для меня» и в уведомления о патчах.'),
-    h('div.chips.wants', {}, g.interests.map((x, i) => h('span.want', { title: KIND[x.kind] + (x.also.length ? `. Также: ${x.also.join(', ')}` : '') }, x.name, h('button', { type: 'button', 'aria-label': `Убрать ${x.name}`, onclick: () => save(g.interests.filter((_, k) => k !== i)) }, '×')))),
-    h('form.pathrow.addwant', { onsubmit: e => {
+    h('p.muted', {}, what ? T('{}: напишите, что хотите отслеживать.', T(what)) : 'Напишите любое слово или название, за которым хотите следить в патчах этой игры.', ' ', 'Совпавшие изменения попадут в «Для меня» и в уведомления о патчах.'),
+    h('div.chips.wants', {}, g.interests.map((x, i) => h('span.want', { title: T(label(x.kind)) + (x.also.length ? T('. Также: {}', x.also.join(', ')) : '') }, h('span', { 'data-raw': '' }, x.name), h('button', { type: 'button', 'aria-label': `Убрать ${x.name}`, onclick: () => save(g.interests.filter((_, k) => k !== i)) }, '×')))),
+    h('form.addwant', { onsubmit: e => {
       e.preventDefault();
       const [name, ...also] = t.value.split(',').map(x => x.trim()).filter(Boolean);
       if (!name) return;
       typed['i' + g.id] = '';
-      const x = hint(name);
-      save([...g.interests, { kind: kind.value, name: x ? x[1] : name, also }]).then(() => document.querySelector('.addwant input')?.focus());
-    } }, t, kind, h('button.btn', { type: 'submit' }, 'Отслеживать')),
+      const x = hint(name), kind = x ? x[0] : kinds ? sort[g.id] : 'term';
+      delete sort[g.id];
+      save([...g.interests, { kind, name: x ? x[1] : name, also }]).then(() => document.querySelector('.addwant input')?.focus());
+    } }, h('div.pathrow', {}, t, h('button.btn', { type: 'submit' }, 'Отслеживать')), row),
     h('datalist', { id }, (all || []).map(x => h('option', { value: x[1] }, x[2]))),
     h('small.muted', {}, all?.length ? 'Подсказки взяты из словаря игры, русские и английские названия учитываются сами. Другие написания можно добавить через запятую.' : 'Для этой игры словаря нет. Добавьте через запятую все написания, которые встречаются в патчах.'));
 }

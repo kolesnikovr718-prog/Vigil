@@ -36,6 +36,12 @@ const forms = {
     s.other && h('p.muted', {}, 'Просит встроенная в страницу часть другого сайта.'),
     h('p.muted', {}, s.private ? 'Ответ забудется вместе с приватной вкладкой.' : 'Ответ запомнится. Изменить его можно в сведениях о сайте и в настройках.'),
     h('div.btns', {}, btn('Разрешить', () => act('yes', s.id), '.main'), btn('Запретить', () => act('no', s.id)), btn('Не сейчас', () => act('later', s.id)))],
+  login: s => [h('header', {}, h('h2', {}, h('span', {}, 'Войти как')), iconButton('close', 'Закрыть', () => act('hide'))),
+    s.names.map((n, i) => h('button.btn.who', { type: 'button', onclick: () => act('login', i) }, icon('user'), h('span', n.user ? { 'data-raw': '' } : {}, n.user || 'Без имени'), n.host && h('small', { 'data-raw': '' }, n.host)))],
+  save: s => [h('h2', {}, h('span', {}, s.change ? 'Обновить пароль?' : 'Сохранить пароль?')), h('p.site', { 'data-raw': '' }, host(s.site)),
+    h('p.plea', {}, icon('user'), h('b', s.user ? { 'data-raw': '' } : {}, s.user || 'Без имени')),
+    h('p.muted', {}, s.change ? 'Для этого имени сохранён другой пароль. Новый займёт его место.' : 'Он ляжет в Vigil зашифрованным, а при следующем входе Vigil его предложит.'),
+    h('div.btns', {}, btn(s.change ? 'Обновить' : 'Сохранить', () => act('yes', s.id), '.main'), btn('Не сейчас', () => act('later', s.id)), !s.change && btn('Никогда для этого сайта', () => act('no', s.id)))],
   info: s => {
     const c = s.security, bad = !s.secure || c && (c.error || c.state === 'insecure' || c.state === 'insecure-broken');
     const rows = c && c.issuer ? [['Кому выдан', c.subject], ['Кем выдан', c.issuer], ['Действует', T('с {} по {}', day(c.from), day(c.to))], ['Шифрование', [c.protocol, c.cipher].filter(Boolean).join(', ')]] : [];
@@ -120,7 +126,7 @@ function draw(s) {
   document.body.className = s.mode;
   card.replaceChildren(...forms[s.mode](s).flat().filter(Boolean));
   const key = s.mode + s.id;
-  if (s.mode === 'plea' && key !== shown) {
+  if ((s.mode === 'plea' || s.mode === 'save') && key !== shown) {
     // Случайный щелчок по странице не должен попасть в только что появившуюся кнопку.
     const b = [...card.querySelectorAll('button')];
     b.forEach(x => { x.disabled = true; });

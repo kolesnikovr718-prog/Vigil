@@ -39,6 +39,7 @@ mod testserver;
 mod tongue;
 mod update;
 mod url;
+mod vault;
 mod voice;
 mod watch;
 

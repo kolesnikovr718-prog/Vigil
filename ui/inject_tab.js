@@ -196,5 +196,93 @@ if (!window.__vgTab) Object.defineProperty(window, '__vgTab', { enumerable: fals
     setTimeout(() => el.remove(), 6000);
   }, true);
 
-  return { skip, media, rest, at, low, back, shield, add, topic, warm: () => addEventListener('mouseover', warm, { passive: true, capture: true }) };
+  // ---- вход на сайт: подсказка у поля, подстановка и вопрос «Сохранить пароль?» ----
+  // Подсказку рисует сам браузер. Страница пароля не видит, пока человек не выбрал, кем войти.
+  const top1 = window.top === window, tellIn = m => window.ipc.postMessage(JSON.stringify(m));
+  const seen1 = e => { const r = e.getBoundingClientRect(); return r.width > 20 && r.height > 8 && !e.disabled && getComputedStyle(e).visibility !== 'hidden'; };
+  const auto = e => (e.getAttribute('autocomplete') || '').toLowerCase();
+  const secret = e => e?.localName === 'input' && (e.type === 'password' || e.__vgPass) && !/one-time-code|cc-/.test(auto(e));
+  const named = e => e?.localName === 'input' && /^(text|email|tel|)$/.test(e.getAttribute('type') || '') && !/one-time-code|cc-|search/.test(auto(e));
+  /** Поля той же формы. У страниц без <form> и с теневыми деревьями берётся ближайшая общая часть, где есть пароль. */
+  function fields(e) {
+    if (e.form) return [...e.form.elements].filter(x => x.localName === 'input');
+    // Обход ограничен: на огромной странице щелчок не должен ничего подвешивать.
+    let left = 6000;
+    const out = [], dig = (root, n) => { for (const x of root.querySelectorAll('*')) { if (--left < 0) return; if (x.localName === 'input') out.push(x); else if (x.shadowRoot && n < 6) dig(x.shadowRoot, n + 1); if (out.length > 60) return; } };
+    for (let p = e, i = 0; p && i < 14 && left > 0; i++, p = p.parentNode || p.host) {
+      if (!(p instanceof Element || p instanceof ShadowRoot || p instanceof Document)) continue;
+      out.length = 0; dig(p, 0);
+      if (out.some(x => secret(x)) && (out.length > 1 || p instanceof Document)) break;
+    }
+    return [...out];
+  }
+  const userOf = (all, pass) => {
+    const good = all.filter(x => named(x) && x.value !== undefined), before = pass ? good.filter(x => x.compareDocumentPosition(pass) & 4 || x.getRootNode() !== pass.getRootNode()) : good;
+    return good.find(x => /username/.test(auto(x))) || good.find(x => /email/.test(auto(x)) || x.type === 'email') || before.filter(seen1).at(-1) || good.find(seen1);
+  };
+  const entry = e => secret(e) ? !/new-password/.test(auto(e)) : named(e) && (/username/.test(auto(e)) || fields(e).some(x => secret(x) && !/new-password/.test(auto(x)) && userOf(fields(e), x) === e));
+  let near = null, lastUser = '', filled = 0;
+  function hint(e) {
+    const f = e.composedPath()[0];
+    // После подстановки фокус возвращается в поле сам: второй раз спрашивать не о чем.
+    if (!e.isTrusted || Date.now() - filled < 1200 || !(f instanceof Element) || !entry(f) || f.readOnly && !secret(f)) return;
+    near = f;
+    const r = f.getBoundingClientRect();
+    tellIn({ cmd: 'login.at', x: Math.max(0, r.left), y: Math.max(0, r.bottom + 4) });
+  }
+  const hush = () => { if (near) { near = null; tellIn({ cmd: 'login.off' }); } };
+  function put(e, v) {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    e.focus({ preventScroll: true });
+    set.call(e, v);
+    for (const t of ['input', 'change']) e.dispatchEvent(new Event(t, { bubbles: true, composed: true }));
+  }
+  function login(user, pass) {
+    const e = near?.isConnected ? near : [...document.querySelectorAll('input[type=password]')].find(seen1);
+    near = null; filled = Date.now(); touched = true;
+    if (!e) return;
+    const all = fields(e), p = secret(e) ? e : all.find(x => secret(x) && seen1(x) && !/new-password/.test(auto(x))), u = secret(e) ? userOf(all, e) : e;
+    if (u && user && !u.readOnly) put(u, user);
+    if (p) put(p, pass);
+    lastUser = user;
+  }
+  let sent = '', late = 0, touched = false;
+  /** Форму отправляют. Что в ней нового, решает браузер. */
+  function sending(e) {
+    const all = fields(e), p = all.filter(x => secret(x) && x.value);
+    if (!p.length) { const u = userOf(all); if (u?.value) lastUser = u.value; return; }
+    // Новый пароль вводят дважды: он и нужен.
+    const twice = p.find((x, i) => p.some((y, j) => i !== j && x.value === y.value)), fresh = p.find(x => /new-password/.test(auto(x)));
+    const pass = (twice || fresh || p[0]).value, user = (p.length > 1 && p.some(x => /current-password/.test(auto(x))) ? '' : userOf(all, p[0])?.value) || (p.length > 1 ? '' : lastUser), key = user + '\n' + pass;
+    if (key === sent && Date.now() - late < 4000) return;
+    sent = key; late = Date.now();
+    tellIn({ cmd: 'login.sent', user, pass, old: p[0].value === pass ? '' : p[0].value });
+  }
+  if (top1 && /^https?:$/.test(location.protocol)) {
+    addEventListener('focusin', e => { if (navigator.userActivation?.hasBeenActive !== false) hint(e); }, true);
+    addEventListener('click', e => { if (e.composedPath()[0] === document.activeElement || e.composedPath()[0] instanceof HTMLInputElement) hint(e); }, true);
+    // Щелчок по подсказке уводит фокус из страницы целиком: её прятать рано.
+    addEventListener('focusout', () => setTimeout(() => { if (near && document.hasFocus() && near !== document.activeElement && !near.matches(':focus')) hush(); }, 0), true);
+    for (const t of ['input', 'scroll', 'resize', 'pagehide']) addEventListener(t, e => { if (e.isTrusted) hush(); }, { capture: true, passive: true });
+    addEventListener('keydown', e => {
+      if (e.key === 'Escape') hush();
+      const f = e.composedPath()[0];
+      if (e.isTrusted && e.key === 'Enter' && f instanceof HTMLInputElement && (secret(f) || named(f) && entry(f))) { hush(); sending(f); }
+    }, true);
+    addEventListener('submit', e => { const f = e.target instanceof HTMLFormElement && [...e.target.elements].find(x => secret(x) || named(x) && entry(x)); if (f) sending(f); }, true);
+    // Многие сайты обходятся без отправки формы: хватает щелчка по кнопке рядом с заполненным паролем.
+    addEventListener('click', e => {
+      const b = touched && e.isTrusted && e.composedPath().find(n => n instanceof Element && (n.localName === 'button' || n.matches('input[type=submit],[role=button]')));
+      if (!b) return;
+      const text = (b.innerText || b.value || '').trim(), type = b.getAttribute('type');
+      // «Показать пароль» и прочие мелкие кнопки у поля формы не отправляют.
+      if (type === 'button' && !/вход|войти|вхожу|далее|продолж|регистр|созда|сохран|log ?in|sign ?(in|up)|continue|next|register|create|save|change/i.test(text) || !text && type !== 'submit') return;
+      const all = fields(b), p = all.find(x => secret(x) && x.value) || all.find(x => named(x) && entry(x) && x.value);
+      if (p) sending(p);
+    }, true);
+    // «Показать пароль» превращает поле в обычное: помним, чем оно было.
+    addEventListener('input', e => { const f = e.composedPath()[0]; if (!(f instanceof HTMLInputElement)) return; if (secret(f) || /username|email/.test(auto(f)) || f.type === 'email') touched = true; if (f.type === 'password' && !f.__vgPass) Object.defineProperty(f, '__vgPass', { value: true }); }, true);
+  }
+
+  return { login, skip, media, rest, at, low, back, shield, add, topic, warm: () => addEventListener('mouseover', warm, { passive: true, capture: true }) };
 })() });

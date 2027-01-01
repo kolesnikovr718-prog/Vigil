@@ -15,7 +15,7 @@ macro_rules! files {
 files!(
     "shell.html", "shell.js", "panel.html", "panel.js", "home.html", "home.js", "news.html", "news.js", "settings.html",
     "settings.js", "patches.html", "patches.js", "games.html", "games.js", "tasks.html", "tasks.js", "menu.html", "menu.js", "history.html", "history.js", "downloads.html", "downloads.js",
-    "import.html", "import.js", "start.html", "start.js", "loads.js", "player.js", "profiles.html", "profiles.js", "bookmarks.html", "bookmarks.js", "extensions.html", "extensions.js", "overlay.html", "second.html", "stage.js", "alerts.html", "alerts.js", "base.css", "common.js",
+    "import.html", "import.js", "start.html", "start.js", "loads.js", "player.js", "profiles.html", "profiles.js", "bookmarks.html", "bookmarks.js", "passwords.html", "passwords.js", "extensions.html", "extensions.js", "overlay.html", "second.html", "stage.js", "alerts.html", "alerts.js", "base.css", "common.js",
     "strip.html", "side.html", "side.js", "pins.js", "loose.html", "loose.js", "card.html", "card.js",
     "fonts/alegreya-sc-latin-500-normal.woff2", "fonts/alegreya-sc-cyrillic-500-normal.woff2",
     "fonts/cormorant-unicase-latin-700-normal.woff2", "fonts/cormorant-unicase-cyrillic-700-normal.woff2",

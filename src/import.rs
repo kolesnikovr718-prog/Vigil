@@ -1,7 +1,8 @@
 //! Перенос данных из других браузеров. Всё считается на этом компьютере, чужие файлы только читаются: работаем с копией.
 //!
 //! Переносятся закладки с папками, история с датой последнего посещения и поисковик, если он есть и в Vigil.
-//! Пароли, cookie, платёжные данные и сеансы не читаются вовсе. Адреса никуда не записываются, кроме данных Vigil.
+//! Cookie, платёжные данные и сеансы не читаются вовсе. Пароли чужой браузер отдаёт только сам, файлом: его разбирает `vault`.
+//! Адреса никуда не записываются, кроме данных Vigil.
 use crate::config::{Link, Visit};
 use crate::marks::{self, Mark};
 use crate::patch;
@@ -156,9 +157,66 @@ fn find(roaming: &Path, local: &Path) -> Vec<Source> {
         add(name, Kind::Chromium, chromium(place(local, path)));
     }
     for (name, path) in OPERA {
-        add(name, Kind::Chromium, chromium(place(roaming, path)));
+        let root = place(roaming, path);
+        let mut all = chromium(root.clone());
+        // Добавочные профили Opera GX лежат отдельно, каждый в своей папке.
+        for e in fs::read_dir(root.join("_side_profiles")).into_iter().flatten().flatten() {
+            let id = e.file_name().to_string_lossy().into_owned();
+            all.extend(chromium(e.path()).into_iter().next().map(|p| Profile { name: format!("Профиль {}", id.chars().take(6).collect::<String>()), id, dir: p.dir }));
+        }
+        for p in &mut all {
+            if matches!(p.name.as_str(), "Default" | "Opera Stable" | "Opera GX Stable") || p.name.starts_with("com.operasoftware.") {
+                p.name = "Основной".into();
+            }
+        }
+        add(name, Kind::Chromium, all);
     }
     out
+}
+
+/// Какой это браузер по его программе. Номера те же, что у `Source`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn browser_id(exe: &str) -> Option<&'static str> {
+    let p = exe.to_lowercase().replace('/', "\\");
+    let file = p.rsplit('\\').next().unwrap_or("");
+    Some(match file {
+        "chrome.exe" if p.contains("\\chromium\\") => "chromium",
+        "chrome.exe" => "chrome",
+        "msedge.exe" => "edge",
+        "browser.exe" if p.contains("\\yandex") => "яндекс-браузер",
+        "brave.exe" => "brave",
+        "vivaldi.exe" => "vivaldi",
+        "firefox.exe" => "firefox",
+        "librewolf.exe" => "librewolf",
+        "waterfox.exe" => "waterfox",
+        "floorp.exe" => "floorp",
+        "zen.exe" => "zen",
+        "opera.exe" | "launcher.exe" if p.contains("\\opera gx") => "opera-gx",
+        "opera.exe" => "opera",
+        "launcher.exe" if p.contains("\\opera") => "opera",
+        _ => return None,
+    })
+}
+
+/// Всё, откуда можно перенести: найденные профили, установленные браузеры без профиля и обе Opera, даже если их здесь нет.
+pub fn list(found: &[Source], installed: &[(String, String)]) -> Value {
+    let on = |id: &str| installed.iter().any(|b| b.0 == id);
+    let mut out: Vec<Value> = found
+        .iter()
+        .map(|s| {
+            let mut v = s.json();
+            v["open"] = json!(on(&s.id));
+            v
+        })
+        .collect();
+    let names = FIREFOX.iter().chain(&CHROMIUM).chain(&OPERA).map(|x| x.0).chain(["Safari"]);
+    for name in names {
+        let id = name.to_lowercase().replace(' ', "-");
+        if !found.iter().any(|s| s.id == id) && (on(&id) || name.starts_with("Opera")) {
+            out.push(json!({"id": id, "name": name, "profiles": [], "open": on(&id)}));
+        }
+    }
+    json!(out)
 }
 
 impl Source {
@@ -636,6 +694,28 @@ pub fn merge(f: Found, now: i64, bookmarks: &mut Vec<Mark>, history: &mut Vec<Vi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opera_is_found_in_every_layout_and_offered_even_without_a_profile() {
+        let d = dir();
+        let put = |p: &str| {
+            fs::create_dir_all(d.join(p)).unwrap();
+            fs::write(d.join(p).join("Bookmarks"), r#"{"roots":{}}"#).unwrap();
+        };
+        put("Opera Software/Opera Stable/Default");
+        put("Opera Software/Opera GX Stable");
+        put("Opera Software/Opera GX Stable/_side_profiles/1a2b3c4d5e/Default");
+        let all = find(&d, &d);
+        let names = |id: &str| all.iter().find(|s| s.id == id).unwrap().profiles.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!((names("opera"), names("opera-gx")), (vec!["Основной".to_string()], vec!["Основной".into(), "Профиль 1a2b3c".into()]));
+        let v = list(&[], &[("chrome".into(), "c".into()), ("opera-gx".into(), "o".into())]);
+        let ids: Vec<(&str, bool)> = v.as_array().unwrap().iter().map(|x| (x["id"].as_str().unwrap(), x["open"] == true)).collect();
+        assert_eq!(ids, [("chrome", true), ("opera", false), ("opera-gx", true)]);
+        for (exe, id) in [(r"C:\Users\A\AppData\Local\Programs\Opera GX\opera.exe", "opera-gx"), (r"C:\Program Files\Opera\launcher.exe", "opera"), (r"C:\Program Files\Google\Chrome\Application\chrome.exe", "chrome"), (r"C:\X\Yandex\YandexBrowser\Application\browser.exe", "яндекс-браузер")] {
+            assert_eq!(browser_id(exe), Some(id));
+        }
+        assert!(browser_id(r"C:\Vigil\Vigil.exe").is_none());
+    }
 
     fn dir() -> PathBuf {
         let d = std::env::temp_dir().join(format!("vigil-imp-{}", crate::random_u64()));

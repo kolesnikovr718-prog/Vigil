@@ -1,12 +1,13 @@
 'use strict';
 const main = document.getElementById('main'), list = h('div'), more = h('button.btn', { type: 'button', hidden: true, onclick: () => load(true) }, 'Показать ещё');
 let shown = 0, day = '', turn = 0;
-const q = h('input', { type: 'search', placeholder: 'Название, адрес или слова со страницы', 'aria-label': 'Поиск по истории', spellcheck: false, oninput: () => { clearTimeout(q.t); q.t = setTimeout(load, 150); } });
+const q = h('input', { type: 'search', placeholder: 'Название или адрес', 'aria-label': 'Поиск по истории', spellcheck: false, oninput: () => { clearTimeout(q.t); q.t = setTimeout(load, 150); } });
 const name = t => {
   if (!t) return 'Раньше';
   const d = new Date(t * 1000), now = new Date(), days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
   return days === 0 ? 'Сегодня' : days === 1 ? 'Вчера' : d.toLocaleDateString(LANG, { weekday: 'long', day: 'numeric', month: 'long', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 };
+vigil.call('settings').then(s => { if (s.settings.general.page_text) q.placeholder = T('Название, адрес или слова со страницы'); }).catch(() => {});
 async function load(next) {
   const mine = ++turn;
   if (next !== true) shown = 0;

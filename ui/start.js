@@ -44,7 +44,7 @@ function draw() {
   main.replaceChildren(h('div.start', {},
     h('div.starthead', {}, h('span.brand', {}, 'Vigil'), h('ol.dots', { 'aria-label': T('Шаг {} из {}', step + 1, STEPS.length) }, STEPS.map((_, i) => h('li' + (i === step ? '.on' : i < step ? '.done' : '')))), h('button.link', { type: 'button', onclick: home }, 'Пропустить')),
     body,
-    h('div.startfoot', {}, step > 0 ? h('button.btn', { type: 'button', onclick: () => go(-1) }, 'Назад') : h('span'), end && h('a', { href: '/import.html#first' }, 'Перенести закладки из другого браузера'),
+    h('div.startfoot', {}, step > 0 ? h('button.btn', { type: 'button', onclick: () => go(-1) }, 'Назад') : h('span'), end && h('a', { href: '/import.html#first' }, 'Перенести закладки и пароли из другого браузера'),
       h('button.btn.main', { type: 'button', onclick: () => end ? home() : go(1) }, end ? 'Готово' : 'Дальше'))));
 }
 vigil.call('settings').then(s => { info = s; S = s.settings; games = S.news.games; draw(); }).finally(() => vigil.painted());

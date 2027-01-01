@@ -148,4 +148,4 @@ impl App {
     }
 }
 
-const PAGES: [&str; 14] = ["home", "settings", "games", "patches", "news", "alerts", "history", "bookmarks", "downloads", "extensions", "import", "profiles", "tasks", "start"];
+const PAGES: [&str; 15] = ["home", "passwords", "settings", "games", "patches", "news", "alerts", "history", "bookmarks", "downloads", "extensions", "import", "profiles", "tasks", "start"];

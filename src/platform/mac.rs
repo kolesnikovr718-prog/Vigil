@@ -119,7 +119,7 @@ pub fn pressed(code: u16, cmd: bool, ctrl: bool, shift: bool, alt: bool) -> Opti
 
 /// Первой всегда появляется верхняя панель главного окна: вместе с ней один раз ставятся меню и клавиши.
 #[allow(clippy::too_many_arguments)]
-pub fn attach(w: &WebView, tab: Option<u32>, _: Option<u32>, proxy: &EventLoopProxy<UserEvent>, _: &str, shield: &Arc<Shield>, _: &Arc<AtomicBool>, _: bool) {
+pub fn attach(w: &WebView, tab: Option<u32>, _: Option<u32>, proxy: &EventLoopProxy<UserEvent>, _: &str, shield: &Arc<Shield>, _: &Arc<AtomicBool>) {
     static ONCE: Once = Once::new();
     if let Some(id) = tab {
         let v = w.webview();
@@ -380,30 +380,83 @@ pub fn extension(_: &WebView, ask: super::ExtAsk, done: super::ExtDone) {
     ext::extension(ask, done);
 }
 
-fn choose(title: &str, folder: bool) -> Option<std::path::PathBuf> {
-    let p = NSOpenPanel::openPanel(MainThreadMarker::new()?);
-    p.setMessage(Some(&NSString::from_str(title)));
-    p.setCanChooseDirectories(folder);
-    p.setCanChooseFiles(!folder);
-    p.setAllowsMultipleSelection(false);
-    if !folder {
-        p.setDirectoryURL(Some(&NSURL::fileURLWithPath(ns_string!("/Applications"))));
-    }
-    if p.runModal() != 1 {
-        return None;
-    }
-    Some(p.URLs().firstObject()?.path()?.to_string().into())
+/// Окно выбора живёт в главном потоке, а зовут его из рабочего: тот ждёт ответа человека.
+fn choose(title: &str, folder: bool, at: &str) -> Option<std::path::PathBuf> {
+    dispatch2::run_on_main(|main| {
+        let p = NSOpenPanel::openPanel(main);
+        p.setMessage(Some(&NSString::from_str(title)));
+        p.setCanChooseDirectories(folder);
+        p.setCanChooseFiles(!folder);
+        p.setAllowsMultipleSelection(false);
+        if !at.is_empty() {
+            p.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(at))));
+        }
+        if p.runModal() != 1 {
+            return None;
+        }
+        Some(p.URLs().firstObject()?.path()?.to_string().into())
+    })
 }
 
 pub fn pick_folder(title: &str) -> Option<String> {
-    choose(title, true).map(|p| p.to_string_lossy().into_owned())
+    choose(title, true, "").map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Игра в macOS — папка .app, а запущенной программой считается файл внутри неё.
 pub fn pick_exe() -> Option<String> {
-    let p = choose(crate::tongue::t("Выберите игру"), false)?;
+    let p = choose(crate::tongue::t("Выберите игру"), false, "/Applications")?;
     let inner = NSBundle::bundleWithPath(&NSString::from_str(&p.to_string_lossy())).and_then(|b| b.executablePath()).map(|e| e.to_string());
     Some(inner.unwrap_or_else(|| p.to_string_lossy().into_owned()))
+}
+
+pub fn pick_csv() -> Option<String> {
+    let at = usual_folders().first().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    choose(crate::tongue::t("Выберите файл с паролями"), false, &at).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Папки, куда обычно сохраняют файлы. «Загрузки» первые.
+pub fn usual_folders() -> Vec<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    ["Downloads", "Documents", "Desktop"].iter().map(|d| home.join(d)).collect()
+}
+
+/// Установленные браузеры: номер, как в переносе данных, и папка программы.
+pub fn browsers() -> Vec<(String, String)> {
+    const ALL: [(&str, &str); 10] = [
+        ("chrome", "com.google.Chrome"), ("edge", "com.microsoft.edgemac"), ("яндекс-браузер", "ru.yandex.desktop.yandex-browser"), ("brave", "com.brave.Browser"), ("vivaldi", "com.vivaldi.Vivaldi"),
+        ("opera", "com.operasoftware.Opera"), ("opera-gx", "com.operasoftware.OperaGX"), ("firefox", "org.mozilla.firefox"), ("chromium", "org.chromium.Chromium"), ("safari", "com.apple.Safari"),
+    ];
+    ALL.iter().filter_map(|(id, app)| Some((id.to_string(), NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(app))?.path()?.to_string()))).collect()
+}
+
+pub fn run_browser(app: &str) -> Result<(), String> {
+    quietly(Command::new("/usr/bin/open").arg("-a").arg(app));
+    Ok(())
+}
+
+#[link(name = "LocalAuthentication", kind = "framework")]
+extern "C" {}
+
+/// Touch ID или пароль от Mac: убеждаемся, что пароль просит хозяин компьютера. Ok(false) — проверять нечем.
+pub fn prove(_: &Window, why: &str, done: impl FnOnce(Result<bool, String>) + Send + 'static) {
+    const OWNER: isize = 2; // LAPolicyDeviceOwnerAuthentication
+    // SAFETY: имена и типы взяты из описания LAContext; ответ приходит один раз.
+    unsafe {
+        let c: Retained<AnyObject> = msg_send![objc2::class!(LAContext), new];
+        let can: bool = msg_send![&*c, canEvaluatePolicy: OWNER, error: std::ptr::null_mut::<*mut NSError>()];
+        if !can {
+            return done(Ok(false));
+        }
+        // Пока окно с вопросом открыто, контекст должен жить.
+        let (hold, done) = (c.clone(), std::cell::Cell::new(Some(done)));
+        let reply = RcBlock::new(move |ok: objc2::runtime::Bool, _: *mut NSError| {
+            let _ = &hold;
+            if let Some(f) = done.take() {
+                f(if ok.as_bool() { Ok(true) } else { Err("система не подтвердила, что это вы".into()) });
+            }
+        });
+        let _: () = msg_send![&*c, evaluatePolicy: OWNER, localizedReason: &*NSString::from_str(why), reply: &*reply];
+    }
 }
 
 fn running(a: &NSRunningApplication) -> Option<Running> {

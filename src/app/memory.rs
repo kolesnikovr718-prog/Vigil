@@ -58,11 +58,36 @@ fn follow(all: &mut Vec<Past>, started: i64, now: i64, tabs: Vec<PastTab>) {
     all.drain(..extra);
 }
 
+/// Убирает страницу из всех сеансов. Сеанс, в котором ничего не осталось, исчезает сам.
+fn drop_page(all: &mut Vec<Past>, url: &str) -> bool {
+    let count = |all: &[Past]| all.iter().map(|p| p.tabs.len()).sum::<usize>();
+    let was = count(all);
+    for p in all.iter_mut() {
+        p.tabs.retain(|t| t.url != url);
+    }
+    let changed = count(all) != was;
+    if changed {
+        all.retain(|p| !p.tabs.is_empty());
+    }
+    changed
+}
+
 impl App {
+    /// Страницу удалили из истории: в сеансах и их копии её тоже быть не должно.
+    pub(super) fn forget_page(&mut self, url: &str) {
+        if drop_page(&mut self.past, url) {
+            self.save_past();
+        }
+        let _ = std::fs::remove_file(self.dir.join("backup/days.json"));
+    }
+
     pub(super) fn load_past(&mut self) {
         self.past = store::load(&self.dir, "days.json", "Прошлые сеансы", |v| v).0.unwrap_or_default();
         self.launched = news::now();
         self.limit_loads();
+        if !self.settings.read().unwrap().general.page_text {
+            self.finder.clear();
+        }
     }
 
     pub(super) fn follow_past(&mut self) {
@@ -205,6 +230,15 @@ mod tests {
 
     fn tab(id: u32, url: &str) -> PastTab {
         PastTab { id, url: url.into(), ..PastTab::default() }
+    }
+
+    #[test]
+    fn deleted_page_leaves_every_session() {
+        let tab = |u: &str| PastTab { url: u.into(), ..Default::default() };
+        let mut all = vec![Past { from: 1, till: 2, tabs: vec![tab("https://a/")] }, Past { from: 3, till: 4, tabs: vec![tab("https://a/"), tab("https://b/")] }];
+        assert!(!drop_page(&mut all, "https://c/") && all.len() == 2);
+        assert!(drop_page(&mut all, "https://a/"));
+        assert_eq!((all.len(), all[0].from, all[0].tabs.len()), (1, 3, 1), "пустой сеанс исчез, чужая вкладка осталась");
     }
 
     #[test]

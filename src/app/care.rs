@@ -37,6 +37,10 @@ pub(super) enum Card {
     Fail,
     /// Настройка левой панели.
     Side,
+    /// Кем войти: подсказка для вкладки в своём окне.
+    Login,
+    /// Сохранить ли пароль: номер вопроса.
+    Save(u32),
 }
 
 /// Через сколько после «Подождать» снова спросить о зависшей странице.
@@ -74,10 +78,18 @@ impl App {
                 size: LogicalSize::new(w.min(all.width - 16.0).max(1.0), h.min(s.height - 16.0).max(1.0)).into(),
             };
         }
+        if self.card_now == Some(Card::Login) {
+            // Под самим полем, а если снизу нет места, то как можно ниже.
+            let (x, y) = self.card_at;
+            return Rect {
+                position: LogicalPosition::new(p.x + x.min(s.width - w - 8.0).max(0.0), p.y + y.min(s.height - h - 8.0).max(0.0)).into(),
+                size: LogicalSize::new(w.min(s.width).max(1.0), h.min(s.height).max(1.0)).into(),
+            };
+        }
         Rect { position: LogicalPosition::new(p.x + 12.0, p.y + 8.0).into(), size: LogicalSize::new(w.min(s.width - 24.0).max(1.0), h.min(s.height - 16.0).max(1.0)).into() }
     }
 
-    fn show_card(&mut self, c: Card, tab: Option<u32>) {
+    pub(super) fn show_card(&mut self, c: Card, tab: Option<u32>) {
         self.card_now = Some(c);
         let was = std::mem::replace(&mut self.card_for, tab);
         if self.card.is_none() {
@@ -145,7 +157,7 @@ impl App {
         let shown: Vec<u32> = std::iter::once(self.active).chain(self.loose.iter().map(|l| l.tab())).collect();
         let spot = |me: &Self, id: u32| me.is_loose(id).then_some(id);
         // Сведения о сайте человек открыл сам: их закрывает он или переход на другую вкладку.
-        if self.card_now == Some(Card::Info) && shown.contains(&self.card_tab()) && self.card_was == self.card_tab() {
+        if matches!(self.card_now, Some(Card::Info | Card::Login)) && shown.contains(&self.card_tab()) && self.card_was == self.card_tab() {
             return;
         }
         for id in &shown {
@@ -156,7 +168,10 @@ impl App {
                 "hung" if t.patience.is_none_or(|p| p.elapsed() > PATIENCE) => Card::Hung,
                 _ => match self.pleas.iter().find(|p| p.tab == *id) {
                     Some(p) => Card::Plea(p.id),
-                    None => continue,
+                    None => match self.offers.iter().find(|o| o.tab == *id) {
+                        Some(o) => Card::Save(o.n),
+                        None => continue,
+                    },
                 },
             };
             let place = spot(self, *id);
@@ -194,6 +209,11 @@ impl App {
                 None => Value::Null,
             },
             Some(Card::Side) => Value::Null,
+            Some(Card::Login) => json!({"mode": "login", "names": self.login_names()}),
+            Some(Card::Save(n)) => match self.offer(*n) {
+                Some(o) => json!({"mode": "save", "id": o.n, "site": o.site, "user": o.user, "change": o.change}),
+                None => Value::Null,
+            },
             Some(Card::Info) => json!({
                 "mode": "info", "site": site, "private": t.private, "security": t.security,
                 "may": self.site_rules(t.private, &site), "secure": t.url.starts_with("https://"),
@@ -244,6 +264,19 @@ impl App {
                             self.answer_plea(n, yes);
                         }
                     }
+                    if let Some(Card::Save(n)) = self.card_now.clone().filter(|c| matches!(c, Card::Save(n) if a["id"].as_u64() == Some(*n as u64))) {
+                        self.offer_done(n, a["value"].as_str().unwrap_or_default());
+                    }
+                }
+                "login" => {
+                    if let Some(l) = self.login_names().get(a["id"].as_u64().unwrap_or(99) as usize).and_then(|l| l["id"].as_str().map(String::from)) {
+                        self.hide_card();
+                        self.login_pick(&l);
+                        if let Some(v) = self.view(From::Tab(id)) {
+                            let _ = v.focus();
+                        }
+                        self.card_check();
+                    }
                 }
                 "wait" => {
                     if let Some(t) = self.tab_mut(id) {
@@ -262,7 +295,7 @@ impl App {
                     }
                 }
                 "hide" => {
-                    if matches!(self.card_now, Some(Card::Info | Card::Side)) {
+                    if matches!(self.card_now, Some(Card::Info | Card::Side | Card::Login)) {
                         self.hide_card();
                         self.card_check();
                     }

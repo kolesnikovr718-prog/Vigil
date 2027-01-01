@@ -110,7 +110,10 @@ function shortUrl(el, url, title) {
   const m = /^(https?:\/\/)([^/?#]+)(.*)$/.exec(url || ''), key = m ? url : title || '';
   if (el.key === key) return;
   el.key = key;
-  if (!m) return el.replaceChildren(/^vigil:/.test(url || '') && !/\/home\.html/.test(url) ? h('b', {}, title || '') : '');
+  // Класс, а не :has() в стилях: тот иногда обновлялся с опозданием, и название ложилось поверх адреса.
+  const own = !m && /^vigil:/.test(url || '') && !/\/home\.html/.test(url) && title;
+  el.parentElement?.classList.toggle('short', !!(m || own));
+  if (!m) return el.replaceChildren(own ? h('b', {}, title) : '');
   let rest = m[3];
   try { rest = decodeURI(rest); } catch { }
   el.replaceChildren(h('b', {}, m[2].replace(/^www\./, '')), h('span', {}, rest === '/' ? '' : rest.replace(/\/$/, '')));

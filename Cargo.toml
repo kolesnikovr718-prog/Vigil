@@ -1,6 +1,6 @@
 [package]
 name = "vigil"
-version = "1.3.0"
+version = "1.5.0"
 edition = "2021"
 rust-version = "1.92"
 description = "Готический браузер для геймеров с голосовым ИИ-переводчиком"
@@ -17,6 +17,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3"] }
 sha2 = "0.11"
 ring = "0.17"
+psl = "2"
 adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "content-blocking"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
@@ -24,8 +25,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 wasapi = "0.29"
 webview2-com = "0.39"
 windows-core = "0.62"
+windows-future = "0.3"
 windows = { version = "0.62", features = [
-  "Foundation", "Foundation_Collections", "Storage_Streams", "Media_SpeechSynthesis", "Media_Core",
+  "Foundation", "Foundation_Collections", "Storage_Streams", "Media_SpeechSynthesis", "Media_Core", "Security_Credentials_UI", "Win32_System_WinRT",
   "Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Com", "Win32_Security",
   "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Controls_Dialogs", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
 ] }

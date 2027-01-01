@@ -16,6 +16,7 @@ use crate::rest::{self, Trail};
 use crate::voice::lanes::{Job, Rank};
 use crate::voice::plan::Plan;
 use crate::shield::{host, Shield};
+use crate::vault::Vault;
 use crate::watch::{self, Notice};
 use crate::store::{self, Saver};
 use crate::{digest, ext, hub, interest, marks, steam, sync};
@@ -38,6 +39,7 @@ mod edge;
 mod memory;
 mod upkeep;
 mod extensions;
+mod logins;
 mod loose;
 mod side;
 pub mod stage;
@@ -100,6 +102,9 @@ pub enum UserEvent {
     Reach(bool),
     /// Перенос из другого браузера закончен: кому ответить и что нашлось.
     Imported(From, u64, Result<import::Found, String>),
+    /// Система проверила, кто за компьютером: кому ответить, зачем спрашивали и что вышло.
+    /// Ok(false) — проверять нечем: в системе не настроен ни PIN-код, ни пароль.
+    Proven(From, u64, logins::Proof, Result<bool, String>),
     Progress(Value),
     /// Данные не записались на диск или снова записываются.
     SaveTrouble(Option<String>),
@@ -585,6 +590,14 @@ pub struct App {
     want: Vec<(u32, loose::Spot)>,
     card: Option<WebView>,
     card_now: Option<care::Card>,
+    vault: Vault,
+    offers: Vec<logins::Offer>,
+    offer_n: u32,
+    /// Кому показана подсказка «Войти как»: вкладка, её сайт и записи.
+    login_for: Option<(u32, String, Vec<String>)>,
+    proven: Option<Instant>,
+    /// Файл с паролями, который только что прочитан: его предложим удалить.
+    csv: Option<std::path::PathBuf>,
     /// Вкладка отдельного окна, в котором карточка; None — основное.
     card_for: Option<u32>,
     /// О какой вкладке карточка.
@@ -744,6 +757,7 @@ impl App {
             settings,
             ai,
             speaker,
+            vault: Vault::open(&dir),
             dir,
             shell: None,
             panel: None,
@@ -857,6 +871,11 @@ impl App {
             want: vec![],
             card: None,
             card_now: None,
+            offers: vec![],
+            offer_n: 0,
+            login_for: None,
+            proven: None,
+            csv: None,
             card_for: None,
             card_was: 0,
             card_size: (1.0, 1.0),
@@ -1063,7 +1082,6 @@ impl App {
             let p = &self.settings.read().unwrap().perf;
             (p.tracking.clone(), p.preload)
         };
-        let passwords = self.settings.read().unwrap().general.passwords && !matches!(from, From::Tab(id) if self.tab(id).is_some_and(|t| t.private));
         let private = matches!(from, From::Tab(id) if self.tab(id).is_some_and(|t| t.private));
         // Свои страницы живут в отдельном профиле: расширения сайтов до них не дотягиваются.
         let own = url::is_internal(&url::native(target));
@@ -1215,7 +1233,7 @@ impl App {
             From::Loose(n) => self.loose.iter().find(|l| l.n() == n).map(|l| l.tab()),
             _ => None,
         };
-        platform::attach(&view, tab, keys, &self.proxy, &tracking, &self.shield, &by_user, passwords);
+        platform::attach(&view, tab, keys, &self.proxy, &tracking, &self.shield, &by_user);
         crate::care::watch(&view, tab, &self.proxy);
         if tab.is_none() {
             let _ = view.zoom(self.scale());
@@ -1642,6 +1660,9 @@ impl App {
         if kind == "omni" {
             return self.omni_look.clone();
         }
+        if kind == "login" {
+            return self.login_menu();
+        }
         if let Some(v) = self.popup_items(kind, tab) {
             return v;
         }
@@ -1655,6 +1676,7 @@ impl App {
                 item("page.history", "История", "Ctrl+H", true),
                 item("loads", "Загрузки", "Ctrl+J", true),
                 item("page.bookmarks", "Закладки", "Ctrl+Shift+O", true),
+                item("page.passwords", "Пароли", "", true),
                 item("page.import", "Перенести из другого браузера", "", true),
                 sep(),
                 item("tool.page", if a.is_some_and(|t| t.translate) { "Показать оригинал страницы" } else { "Перевести страницу" }, "Alt+T", web),
@@ -1695,6 +1717,7 @@ impl App {
             item("reload", "Обновить", "Ctrl+R", t.view.is_some()),
             item("copy", "Дублировать", "", true),
             item("pin", if t.pin > 0 { "Открепить" } else { "Закрепить" }, "", t.pin > 0 || site && !t.private),
+            if site && !t.private { item("home", if self.settings.read().unwrap().general.tiles().iter().any(|x| x.url == t.url) { "Убрать с главной" } else { "Закрепить на главной" }, "", true) } else { Value::Null },
             item("mute", if t.muted { "Включить звук" } else { "Выключить звук" }, "", true),
             if air.is_some() { item("air", if follow { "Не сообщать об эфирах" } else { "Сообщать об эфирах" }, "", true) } else { Value::Null },
             sep(),
@@ -1768,6 +1791,7 @@ impl App {
                     let _ = self.pin_tab(id, 0, 0);
                 }
             }
+            "home" => self.tile_toggle(id),
             "mute" => self.toggle_mute(id),
             "close" => self.close(id),
             "others" | "after" => {
@@ -1787,6 +1811,9 @@ impl App {
                     let _ = self.pin_command("side", &json!({"value": "toggle"}));
                     return;
                 }
+                if let Some(s) = what.strip_prefix("login.") {
+                    return self.login_pick(s);
+                }
                 if let Some(s) = what.strip_prefix("space.") {
                     return self.space_pick(s);
                 }
@@ -1800,10 +1827,27 @@ impl App {
                     let tab = if self.menu_kind == "tab" { id } else { 0 };
                     return self.stage_menu(s, tab);
                 }
-                if let Some(p) = what.strip_prefix("page.").filter(|p| matches!(*p, "history" | "downloads" | "bookmarks" | "settings" | "extensions" | "import" | "games" | "profiles" | "tasks")) {
+                if let Some(p) = what.strip_prefix("page.").filter(|p| matches!(*p, "history" | "downloads" | "bookmarks" | "settings" | "extensions" | "import" | "passwords" | "games" | "profiles" | "tasks")) {
                     self.open_page(p);
                 }
             }
+        }
+    }
+
+    /// Сайт открытой вкладки встаёт на домашнюю страницу или уходит с неё.
+    fn tile_toggle(&mut self, id: u32) {
+        let Some((title, u)) = self.tab(id).filter(|t| t.url.starts_with("http") && !t.private).map(|t| (t.title.clone(), t.url.clone())) else { return };
+        let mut all = self.settings.read().unwrap().general.tiles();
+        let n = all.len();
+        all.retain(|t| t.url != u);
+        let gone = all.len() < n;
+        if !gone {
+            all.push(crate::config::Tile { title, url: u });
+        }
+        let r = self.settings.write().unwrap().set("general.tiles", json!(all));
+        match r {
+            Ok(()) => self.changed("general.tiles"),
+            Err(e) => self.toast("Не получилось закрепить", &e),
         }
     }
 
@@ -2181,6 +2225,7 @@ impl App {
     fn close(&mut self, id: u32) {
         let Some(i) = self.index(id) else { return };
         self.drop_pleas(id);
+        self.offers.retain(|o| o.tab != id);
         self.card_leaves(id);
         // Окно вкладки должно пережить её страницу, поэтому объявлено раньше неё.
         let home = self.loose.iter().position(|l| l.tab() == id).map(|i| self.loose.remove(i));
@@ -2397,6 +2442,7 @@ impl App {
         self.watch_games();
         self.replan();
         self.update_tick();
+        self.offers_tick();
         let limit = self.settings.read().unwrap().perf.memory_limit;
         let load = self.load();
         self.stage_tick();
@@ -3243,6 +3289,7 @@ impl App {
                     self.eval(tab, &format!("window.__vgChat&&__vgChat.put({gen},{})", v["list"]));
                 }
             }
+            UserEvent::Proven(from, id, what, r) => self.proven(from, id, what, r),
             UserEvent::Reach(yes) => {
                 if self.reach != yes {
                     self.reach = yes;
@@ -3342,6 +3389,9 @@ impl App {
             UserEvent::Load(id, started, u) => {
                 if id == self.active && (u.starts_with("http") || !started) {
                     crate::http::give_way(started);
+                }
+                if started && self.login_for.as_ref().is_some_and(|l| l.0 == id) {
+                    self.login_off();
                 }
                 if self.reading_tab == Some(id) && started {
                     self.stop_reading();
@@ -4156,6 +4206,7 @@ impl App {
                 }
             }
             "media" => self.heard(id, m),
+            c if c.starts_with("login.") => self.login_message(id, page, c, m),
             "link.bg" => self.quiet = Some((id, Instant::now())),
             "stage.video" => self.stage_media(id, m),
             "pip.drag" if self.pip == Some(id) => {
@@ -4265,7 +4316,7 @@ impl App {
                     platform::raise(m);
                     let _ = m.set_visible(true);
                     platform::raise(m);
-                    if !matches!(self.menu_kind.as_str(), "peek" | "omni") {
+                    if !matches!(self.menu_kind.as_str(), "peek" | "omni" | "login") {
                         let _ = m.focus();
                     }
                 }
@@ -4358,6 +4409,7 @@ impl App {
                 self.looks.retain(|l| l.0 != text);
                 self.forget_copies();
                 self.finder.forget(&text);
+                self.forget_page(&text);
                 self.history_dirty = true;
                 self.dirty = true;
             }
@@ -4375,6 +4427,11 @@ impl App {
                     self.push_downloads();
                 }
                 let (cookies, cache, passwords) = (a["cookies"] == true, a["cache"] == true, a["passwords"] == true);
+                if passwords {
+                    if let Err(e) = self.vault.clear() {
+                        return Some(Err(e));
+                    }
+                }
                 // У сайтов и у своих страниц разные профили, чистим оба.
                 if let Some(v) = &self.shell {
                     platform::clear_data(v, cookies, cache, passwords);
@@ -4474,6 +4531,7 @@ impl App {
             "side.tune" => self.tune_side(),
             "side" => return Some(self.pin_command(cmd, a)),
             c if c.starts_with("pin.") => return Some(self.pin_command(c, a)),
+            c if c.starts_with("logins") || c == "browser.open" => return self.logins_command(from, id, c, a),
             c if c.starts_with("card") => return Some(self.card_command(c, a)),
             c if c.starts_with("site.") => return Some(self.site_command(from, c, a)),
             c if c.starts_with("air") => return Some(self.air_command(c, a)),
@@ -4526,7 +4584,7 @@ impl App {
                 self.changed("theme.preset");
             }
             "import.list" => {
-                self.task(from, id, || Ok(import::sources().iter().map(import::Source::json).collect()));
+                self.task(from, id, || Ok(import::list(&import::sources(), &platform::browsers())));
                 return None;
             }
             "import.run" => {
@@ -4761,7 +4819,7 @@ impl App {
                 return Some(Ok(self.hub()));
             }
             "game.hints" => {
-                return Some(Ok(json!(interest::hints(&text))));
+                return Some(Ok(json!({"game": games::detect(&text).map(|g| g.id), "list": interest::hints(&text)})));
             }
             "game.add" => {
                 let app = a["app"].as_u64().and_then(|n| u32::try_from(n).ok());
@@ -4998,13 +5056,9 @@ impl App {
             }
             _ => {}
         }
-        if path == "general.passwords" {
-            let on = self.settings.read().unwrap().general.passwords;
-            for t in self.tabs.iter().filter(|t| !t.private) {
-                if let Some(v) = &t.view {
-                    platform::set_passwords(v, on);
-                }
-            }
+        if path == "general.passwords" && !self.settings.read().unwrap().general.passwords {
+            self.offers.clear();
+            self.card_check();
         }
         if path == "voice.game" {
             self.ask_topic(self.sound.as_ref().map_or(self.active, |s| s.tab));

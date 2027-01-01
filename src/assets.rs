@@ -15,7 +15,7 @@ macro_rules! files {
 files!(
     "shell.html", "shell.js", "panel.html", "panel.js", "home.html", "home.js", "news.html", "news.js", "settings.html",
     "settings.js", "patches.html", "patches.js", "games.html", "games.js", "tasks.html", "tasks.js", "menu.html", "menu.js", "history.html", "history.js", "downloads.html", "downloads.js",
-    "import.html", "import.js", "start.html", "start.js", "loads.js", "player.js", "profiles.html", "profiles.js", "bookmarks.html", "bookmarks.js", "passwords.html", "passwords.js", "extensions.html", "extensions.js", "overlay.html", "second.html", "stage.js", "alerts.html", "alerts.js", "base.css", "common.js",
+    "import.html", "import.js", "start.html", "start.js", "loads.js", "player.js", "profiles.html", "profiles.js", "bookmarks.html", "bookmarks.js", "passwords.html", "passwords.js", "extensions.html", "extensions.js", "alerts.html", "alerts.js", "base.css", "common.js",
     "strip.html", "side.html", "side.js", "pins.js", "loose.html", "loose.js", "card.html", "card.js",
     "fonts/alegreya-sc-latin-500-normal.woff2", "fonts/alegreya-sc-cyrillic-500-normal.woff2",
     "fonts/cormorant-unicase-latin-700-normal.woff2", "fonts/cormorant-unicase-cyrillic-700-normal.woff2",
@@ -100,6 +100,16 @@ pub fn image_type(b: &[u8]) -> Option<&'static str> {
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
         _ => None,
     }
+}
+
+/// Значок сайта, вложенный в адрес: такой можно и нарисовать, и разобрать на цвета.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn icon_data(b: &[u8]) -> Option<String> {
+    let kind = image_type(b).or_else(|| match b {
+        [0, 0, 1, 0, ..] => Some("image/x-icon"),
+        _ => String::from_utf8_lossy(&b[..b.len().min(600)]).contains("<svg").then_some("image/svg+xml"),
+    })?;
+    Some(format!("data:{kind};base64,{}", crate::encode64(b)))
 }
 
 /// (id, название, bg, surface, text, accent, glass, светлая)

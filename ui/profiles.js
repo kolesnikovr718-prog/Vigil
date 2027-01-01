@@ -24,7 +24,6 @@ function editor(p, i) {
     x.name = text.value.trim(); x.path = path.value.trim().replace(/^"|"$/g, '');
     if (!x.name) x.name = x.path ? file(x.path).replace(/\.exe$/i, '') : 'Профиль';
     if (x.path && !(MAC ? /^\/.+/ : /^[a-z]:[\\/].+\.exe$/i).test(x.path)) { note.textContent = MAC ? 'Нужен полный путь к игре' : 'Нужен полный путь к файлу .exe, например C:\\Games\\game.exe'; return path.focus(); }
-    if (OVERLAY && x.overlay?.auto && !/^https?:\/\/\S+$/.test(x.overlay.source.url)) { note.textContent = 'Для оверлея нужен адрес страницы, который начинается с https://'; return; }
     // Привязка по пути точнее старой, по имени файла.
     if (x.path) x.exe = '';
     open = null;
@@ -44,27 +43,18 @@ function editor(p, i) {
     opt('Выключить звук вкладок', '', flip('mute')),
     opt('Режим локального перевода', '', pick('preset', PRESET, same, same)),
     opt('Выгрузить модели перевода при включении', 'Освобождает память и видеокарту. Если идёт перевод, это случится после него', flip('stop_ai')),
-    ...(OVERLAY ? over(x, opt) : []),
     h('div.row', {}, h('button.btn.main', { type: 'submit' }, 'Сохранить'), btn('Отмена', () => { open = null; draw(); })));
-}
-// Свои настройки оверлея. Место, размер и прозрачность запоминаются сами, когда их меняют в игре.
-function over(x, opt) {
-  const base = { place: {}, opacity: 90, keep_sound: false, source: { kind: '', url: '' }, auto: false };
-  const put = f => { x.overlay = structuredClone(x.overlay || base); f(x.overlay); };
-  return [opt('Показывать оверлей вместе с игрой', 'Только если профиль включился от запуска привязанной игры. После неё оверлей закроется', h('input', { type: 'checkbox', checked: !!x.overlay?.auto, onchange: e => put(o => { o.auto = e.target.checked; }) })),
-    opt('Что показывать в оверлее', 'Адрес стрима, чата или гайда', h('input', { value: x.overlay?.source?.url || '', placeholder: 'https://', spellcheck: false, 'aria-label': 'Адрес для оверлея', onchange: e => put(o => { o.source = { kind: '', url: e.target.value.trim() }; }) }))];
 }
 function card(p, i) {
   const on = D.active?.id === p.id, bound = p.path ? file(p.path) : p.exe;
   const move = d => { const a = [...D.list]; [a[i], a[i + d]] = [a[i + d], a[i]]; save(a); };
   if (open === p.id) return editor(p, i);
-  const info = [{ freeze: 'фоновые вкладки замирают', unload: 'фоновые вкладки выгружаются', keep: 'вкладки не трогаются' }[p.tabs], p.sleep_minutes != null && `выгрузка ${name(SLEEP, String(p.sleep_minutes)).toLowerCase()}`, p.pause && 'фоновые дела отложены', p.mute && 'без звука', OVERLAY && p.overlay?.auto && 'с оверлеем', p.preset && `перевод: ${name(PRESET, p.preset).toLowerCase()}`].filter(Boolean).join(', ');
+  const info = [{ freeze: 'фоновые вкладки замирают', unload: 'фоновые вкладки выгружаются', keep: 'вкладки не трогаются' }[p.tabs], p.sleep_minutes != null && `выгрузка ${name(SLEEP, String(p.sleep_minutes)).toLowerCase()}`, p.pause && 'фоновые дела отложены', p.mute && 'без звука', p.preset && `перевод: ${name(PRESET, p.preset).toLowerCase()}`].filter(Boolean).join(', ');
   return h('div.prof' + (on ? '.on' : ''), {},
     h('div', { style: 'min-width:0' }, h('b', {}, p.name), h('small', {}, info), h('small', {}, bound ? (D.auto ? `Включается с ${bound}` : `Привязан к ${bound}, автоматика выключена`) : 'Без привязки к игре'),
       D.hidden.includes(p.id) && h('small.warn', {}, 'Игра запущена, но Windows не показывает путь к ней. Включите профиль вручную')),
     h('div.btns', {}, on && D.choice === 'use' ? null : btn('Включить', () => run(vigil.call('profile.use', { value: p.id }))),
-      i > 0 && btn('Выше', () => move(-1)), i < D.list.length - 1 && btn('Ниже', () => move(1)),
-      btn('Изменить', () => { open = p.id; draw(); }), btn('Удалить', () => confirm(`Удалить профиль «${p.name}»?`) && save(D.list.filter((_, k) => k !== i)))));
+      dots(p.name, [['Изменить', () => { open = p.id; draw(); }], i > 0 && ['Поднять выше', () => move(-1)], i < D.list.length - 1 && ['Опустить ниже', () => move(1)], ['Удалить', () => confirm(`Удалить профиль «${p.name}»?`) && save(D.list.filter((_, k) => k !== i))]])));
 }
 function draw() {
   const a = D.active, fresh = { id: '', name: forGame?.name || '', path: '', exe: '', tabs: 'freeze', mute: false, stop_ai: true, sleep_minutes: null, pause: true, preset: '' };
@@ -81,7 +71,7 @@ function draw() {
     open === '' && editor(fresh, -1),
     D.last && open === null && !bound(D.last.path) && h('div.row', { style: 'margin:1rem 0' }, h('span', {}, `Недавно была открыта ${D.last.name}`), btn('Создать профиль для неё', () => save([...D.list, { ...fresh, name: D.last.name.replace(/\.exe$/i, ''), path: D.last.path || '', exe: D.last.path ? '' : D.last.name }]))),
     h('div', { style: 'margin-top:1.2rem' }, D.list.map(card)),
-    !D.list.length && open === null && h('p.muted', {}, 'Профилей пока нет. Профиль меняет поведение браузера на время игры, а обычные настройки остаются как были.')].filter(Boolean));
+    !D.list.length && open === null && blank('user', 'Профилей пока нет', 'Профиль меняет поведение браузера на время игры, а обычные настройки остаются как были.', 'Создать профиль', () => { open = ''; draw(); })].filter(Boolean));
 }
 const load = () => vigil.call('profiles').then(d => { D = d; draw(); });
 // Пока открыт редактор, чужое обновление не стирает введённое.

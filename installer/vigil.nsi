@@ -1,6 +1,6 @@
 ﻿; Установщик Vigil для Windows x64. Ставит программу одному пользователю, права администратора не нужны.
 ;
-;   makensis -DVERSION=1.5.0 -DSOURCE=<папка с Vigil.exe> -DOUT=<Vigil-setup-x64.exe> vigil.nsi
+;   makensis -DVERSION=1.5.1 -DSOURCE=<папка с Vigil.exe> -DOUT=<Vigil-setup-x64.exe> vigil.nsi
 ;
 ; Необязательно:
 ;   -DBOOTSTRAP=<MicrosoftEdgeWebview2Setup.exe>  вложить загрузчик WebView2 от Microsoft

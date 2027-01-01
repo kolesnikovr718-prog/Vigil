@@ -246,19 +246,16 @@ mod imp {
     unsafe extern "system" fn frame_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
         // SAFETY: для WM_NCCALCSIZE с w != 0 Windows передаёт NCCALCSIZE_PARAMS.
         unsafe {
-            if msg == WM_HOTKEY {
-                tell(UserEvent::Hotkey(w.0 as i32));
-                return LRESULT(0);
-            }
             if msg == LEAVE {
                 tell(UserEvent::Leave);
                 return LRESULT(0);
             }
+            // Windows выключается или человек выходит из системы: это не сбой. Вкладки уже записаны.
+            if msg == WM_ENDSESSION && w.0 != 0 {
+                crate::report::disarm();
+            }
             if msg == WM_EXITSIZEMOVE {
                 tell(UserEvent::MoveEnded(h.0 as isize));
-            }
-            if msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED {
-                tell(UserEvent::Screens);
             }
             if msg == TOAST {
                 let e = (l.0 & 0xffff) as u32;
@@ -330,6 +327,40 @@ mod imp {
         // SAFETY: размер буфера передан в байтах.
         let r = unsafe { RegGetValueW(root, &HSTRING::from(key), None, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n)) };
         r.is_ok().then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]))
+    }
+
+    /// Когда включили компьютер, в секундах от 1970 года.
+    pub fn booted() -> Option<u64> {
+        // SAFETY: функция без условий.
+        let up = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs().saturating_sub(up))
+    }
+
+    /// Сведения о компьютере для отчёта о проблеме.
+    pub fn machine() -> Vec<(String, String)> {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        const GPU: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+        let value = |key: &str, name: &str| -> Option<String> {
+            let mut b = [0u16; 512];
+            let mut n = std::mem::size_of_val(&b) as u32;
+            // SAFETY: размер буфера передан в байтах.
+            let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n)) };
+            r.is_ok().then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]).trim().to_string())
+        };
+        let cards: Vec<String> = (0..6).filter_map(|i| {
+            let k = format!(r"{GPU}\{i:04}");
+            Some(format!("{} ({})", value(&k, "DriverDesc")?, value(&k, "DriverVersion").unwrap_or_default()))
+        }).collect();
+        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: структура нужного размера живёт до конца вызова.
+        let _ = unsafe { GlobalMemoryStatusEx(&mut m) };
+        vec![
+            ("Система".into(), format!("Windows {} {}", value(NT, "CurrentBuild").unwrap_or_default(), value(NT, "DisplayVersion").unwrap_or_default())),
+            ("Процессор".into(), value(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default()),
+            ("Видеокарта".into(), cards.join(", ")),
+            ("Память, ГБ: всего и свободно".into(), format!("{:.1} / {:.1}", m.ullTotalPhys as f64 / 1e9, m.ullAvailPhys as f64 / 1e9)),
+        ]
     }
 
     /// Установленные браузеры: номер, как в переносе данных, и программа. Список ведёт сама Windows.
@@ -1379,43 +1410,6 @@ mod imp {
         HWND(w.hwnd() as *mut _)
     }
 
-    /// Просмотр: мышь проходит сквозь окно к игре, фокус оно не берёт. Иначе обычная панель поверх остальных окон.
-    /// Всё это свойства своего окна, в процесс игры Vigil не вмешивается.
-    pub fn overlay(w: &Window, touch: bool, opacity: u8) {
-        let h = hwnd(w);
-        // SAFETY: окно живо и принадлежит этому потоку.
-        unsafe {
-            let mut ex = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32) | WS_EX_LAYERED | WS_EX_TOOLWINDOW;
-            ex &= !WS_EX_APPWINDOW;
-            for bit in [WS_EX_TRANSPARENT, WS_EX_NOACTIVATE] {
-                if touch {
-                    ex &= !bit;
-                } else {
-                    ex |= bit;
-                }
-            }
-            SetWindowLongPtrW(h, GWL_EXSTYLE, ex.0 as isize);
-            let _ = SetLayeredWindowAttributes(h, windows::Win32::Foundation::COLORREF(0), (opacity.clamp(20, 100) as f32 * 2.55) as u8, LWA_ALPHA);
-            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        }
-    }
-
-    /// Показывает окно, не забирая фокус у игры.
-    pub fn show_quiet(w: &Window, on: bool) {
-        // SAFETY: как выше.
-        unsafe {
-            let _ = ShowWindow(hwnd(w), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
-        }
-    }
-
-    /// Некоторые игры сами поднимаются поверх всех: возвращаем оверлей наверх, не трогая фокус.
-    pub fn on_top(w: &Window) {
-        // SAFETY: как выше.
-        unsafe {
-            let _ = SetWindowPos(hwnd(w), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-    }
-
     pub fn put(w: &Window, a: crate::screens::Area) {
         // SAFETY: как выше.
         unsafe {
@@ -1435,18 +1429,6 @@ mod imp {
         crate::screens::Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
     }
 
-    /// Какое окно сейчас впереди: туда вернётся фокус.
-    pub fn front() -> isize {
-        // SAFETY: функция без условий.
-        unsafe { GetForegroundWindow().0 as isize }
-    }
-
-    pub fn bring(h: isize) -> bool {
-        let h = HWND(h as *mut _);
-        // SAFETY: несуществующее окно Windows отклонит.
-        unsafe { IsWindow(Some(h)).as_bool() && SetForegroundWindow(h).as_bool() }
-    }
-
     pub fn handle(w: &Window) -> isize {
         w.hwnd() as isize
     }
@@ -1462,35 +1444,12 @@ mod imp {
         unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x19 }
     }
 
-    /// Занимает сочетание для всей Windows. Ошибка означает, что его уже держит другая программа.
-    pub fn hotkey(w: &Window, id: i32, c: Option<crate::keys::Combo>) -> std::result::Result<(), String> {
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        // SAFETY: как выше.
-        unsafe {
-            let _ = UnregisterHotKey(Some(hwnd(w)), id);
-            let Some(c) = c else { return Ok(()) };
-            let mut m = MOD_NOREPEAT;
-            for (on, bit) in [(c.ctrl, MOD_CONTROL), (c.shift, MOD_SHIFT), (c.alt, MOD_ALT)] {
-                if on {
-                    m |= bit;
-                }
-            }
-            RegisterHotKey(Some(hwnd(w)), id, m, c.vk).map_err(|_| format!("{c} уже занято другой программой. Выберите другое сочетание"))
-        }
-    }
-
     /// Свободной памяти почти не осталось: дальше Windows начнёт выгружать на диск и игру.
     pub fn tight() -> bool {
         use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         // SAFETY: структура нужного размера живёт до конца вызова.
         unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() && m.ullAvailPhys < 700 << 20
-    }
-
-    /// Игра забрала экран себе: окна поверх неё Windows не показывает.
-    pub fn exclusive() -> bool {
-        // SAFETY: функция без условий.
-        unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
     }
 
     /// Наибольшая собственная память процесса за его жизнь, в байтах.
@@ -1715,7 +1674,7 @@ mod imp {
 mod imp {
     use super::*;
     #[cfg(target_os = "macos")]
-    pub use super::mac::{capture, paper, quiet_restart, words, guard, hears, load_ended, load_started, prepare_rules, recognize, site_page, sound_pid, tight, tray, yield_cpu, control_download, devtools, find, register_browser, free_space, steam_installed, open_steam, game_running, processes, pick_exe, pick_csv, pick_folder, prove, browsers, run_browser, usual_folders, extension, speaks_russian, adopt, alert, attach, audible, shoot, clear_data, close_others, confirm, erase, measure, open_file, peak, pid, raise, set_muted, toast, Frames};
+    pub use super::mac::{capture, paper, quiet_restart, words, guard, hears, load_ended, load_started, prepare_rules, recognize, site_page, sound_pid, tight, tray, yield_cpu, control_download, devtools, find, register_browser, free_space, steam_installed, open_steam, game_running, processes, pick_exe, pick_csv, pick_folder, prove, browsers, run_browser, usual_folders, booted, machine, extension, speaks_russian, adopt, alert, attach, audible, shoot, clear_data, close_others, confirm, erase, measure, open_file, peak, pid, raise, set_muted, toast, Frames};
     #[cfg(not(target_os = "macos"))]
     pub fn attach(_: &WebView, _: Option<u32>, _: Option<u32>, _: &EventLoopProxy<UserEvent>, _: &str, _: &Arc<Shield>, _: &Arc<AtomicBool>) {}
     /// Для разработки: ответ подсказывает переменная.
@@ -1726,6 +1685,15 @@ mod imp {
             Ok("none") => Ok(false),
             _ => Ok(true),
         })
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn booted() -> Option<u64> {
+        let up: f64 = std::fs::read_to_string("/proc/uptime").ok()?.split(' ').next()?.parse().ok()?;
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs().saturating_sub(up as u64))
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn machine() -> Vec<(String, String)> {
+        vec![("Система".into(), std::env::consts::OS.into())]
     }
     #[cfg(not(target_os = "macos"))]
     pub fn browsers() -> Vec<(String, String)> {
@@ -1939,14 +1907,6 @@ mod imp {
         done(r)
     }
     pub fn hear(_: &EventLoopProxy<UserEvent>) {}
-    pub fn overlay(w: &Window, touch: bool, _: u8) {
-        let _ = w.set_ignore_cursor_events(!touch);
-        w.set_always_on_top(true);
-    }
-    pub fn show_quiet(w: &Window, on: bool) {
-        w.set_visible(on);
-    }
-    pub fn on_top(_: &Window) {}
     pub fn put(w: &Window, a: crate::screens::Area) {
         w.set_outer_position(tao::dpi::PhysicalPosition::new(a.x, a.y));
         w.set_inner_size(tao::dpi::PhysicalSize::new(a.w, a.h));
@@ -1954,12 +1914,6 @@ mod imp {
     pub fn area(w: &Window) -> crate::screens::Area {
         let (p, s) = (w.outer_position().unwrap_or_default(), w.inner_size());
         crate::screens::Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }
-    }
-    pub fn front() -> isize {
-        0
-    }
-    pub fn bring(_: isize) -> bool {
-        true
     }
     pub fn handle(_: &Window) -> isize {
         0
@@ -1971,19 +1925,8 @@ mod imp {
     pub fn speaks_russian() -> bool {
         !std::env::var("LANG").unwrap_or_default().starts_with("en")
     }
-    /// Для разработки: занятые сочетания перечислены в переменной.
-    pub fn hotkey(_: &Window, _: i32, c: Option<crate::keys::Combo>) -> Result<(), String> {
-        let busy = std::env::var("VIGIL_TEST_KEYS").unwrap_or_default();
-        match c.map(|c| c.to_string()).filter(|c| busy.split(',').any(|b| b == c)) {
-            Some(c) => Err(format!("{c} уже занято другой программой. Выберите другое сочетание")),
-            None => Ok(()),
-        }
-    }
     #[cfg(not(target_os = "macos"))]
     pub fn tight() -> bool {
-        false
-    }
-    pub fn exclusive() -> bool {
         false
     }
     #[cfg(not(target_os = "macos"))]

@@ -80,8 +80,7 @@ function makeTab(t) {
   const mute = iconButton('sound', 'Звук', e => { e.stopPropagation(); go('tab.mute', { tab: t.id }); }, 'ear');
   const pic = h('img.fav', { alt: '', hidden: true, draggable: false, onerror: () => el.classList.remove('has-icon') });
   el.pic = pic;
-  el.append(h('i.rose'), h('span'), mute, iconButton('close', 'Закрыть (Ctrl+W)', e => { e.stopPropagation(); go('tab.close', { tab: t.id }); }));
-  el.prepend(pic);
+  el.append(el.sigil = h('i.sigil', {}, h('i.rose'), pic), h('span'), mute, iconButton('close', 'Закрыть (Ctrl+W)', e => { e.stopPropagation(); go('tab.close', { tab: t.id }); }));
   el.label = el.querySelector('span');
   el.mute = mute;
   return el;
@@ -189,6 +188,15 @@ function draw(s) {
       el.icon = t.icon;
       el.classList.toggle('has-icon', !!t.icon);
       if (t.icon) el.pic.src = t.icon; else el.pic.removeAttribute('src');
+      const mine = t.icon;
+      if (mine) shine(mine).then(c => { if (el.icon === mine) el.style.setProperty('--shine', c || 'var(--text)'); });
+    }
+    const own = t.icon ? '' : ownIcon(t.url);
+    if (el.own !== own) {
+      el.own = own;
+      el.classList.toggle('is-own', !!own);
+      el.sigil.querySelector('.icon')?.remove();
+      if (own) el.sigil.append(icon(own));
     }
     el.setAttribute('aria-label', name);
     for (const c of ['loading', 'asleep', 'live', 'private', 'pip', 'pinned', 'loud', 'muted']) el.classList.toggle(c, t[c]);

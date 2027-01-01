@@ -68,6 +68,23 @@ fn again(a: Area, screens: &[Area]) -> Area {
 }
 
 impl App {
+    /// Страница сейчас не в основном окне.
+    pub(super) fn away(&self, id: u32) -> bool {
+        self.pip == Some(id) || self.is_loose(id)
+    }
+
+    /// Основное окно переходит на соседнюю вкладку.
+    pub(super) fn step_aside(&mut self, id: u32) {
+        let mine = self.mine();
+        let i = mine.iter().position(|t| *t == id).unwrap_or(0);
+        let next = mine[(i + 1).min(mine.len())..].iter().chain(mine[..i].iter().rev()).copied().find(|t| *t != id && !self.away(*t));
+        match next {
+            Some(t) => self.select(t),
+            None => self.open(&url::page("home")),
+        }
+        self.settle();
+    }
+
     fn loose_of(&self, id: u32) -> Option<&Loose> {
         self.loose.iter().find(|l| l.tab == id)
     }
@@ -137,7 +154,6 @@ impl App {
             if self.pip == Some(id) {
                 self.leave_pip(false);
             }
-            self.call_back(id);
             let back = App::backdrop(&self.settings.read().unwrap());
             let window = platform::main_frame(WindowBuilder::new())
                 .with_title("Vigil")

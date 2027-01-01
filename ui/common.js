@@ -1,6 +1,4 @@
 'use strict';
-// Оверлей поверх игры выключен вместе с OVERLAY в src/app/stage.rs.
-const OVERLAY = false;
 const MAC = navigator.platform.startsWith('Mac');
 // Язык страницы и перевод надписей, которые собираются в коде. По-русски словарь не подключён, и текст остаётся как есть.
 const LANG = document.documentElement.lang;
@@ -190,3 +188,92 @@ function ago(sec) {
   if (d < 43200) return f.format(-Math.round(d / 1440), 'day');
   return new Date(sec * 1000).toLocaleDateString(LANG, { day: 'numeric', month: 'long', year: 'numeric' });
 }
+
+/** Значок сайта. Пока он не пришёл или его нет, видна буква. */
+function sitePic(b) {
+  const host = /^https?:\/\/([^/]+)/.exec(b.url)?.[1] || '', name = host.replace(/^www\./, '') || b.title;
+  const el = h('span.sitepic', { 'data-raw': '' }, h('i', {}, (name.match(/[\p{L}\p{N}]/u)?.[0] || '•').toUpperCase()));
+  if (host) { const i = h('img', { src: `https://${host}/favicon.ico`, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onload: () => { i.classList.add('ok'); el.classList.add('has'); }, onerror: () => i.remove() }); el.append(i); }
+  return el;
+}
+/** Окошко рядом с кнопкой, которая его открыла. Закрывается щелчком мимо, Esc и прокруткой. */
+function pop(anchor, cls, ...kids) {
+  pop.shut?.();
+  const box = h('div.pop' + cls, {}, ...kids), off = new AbortController(), on = { capture: true, signal: off.signal };
+  const shut = back => { if (pop.shut !== shut) return; pop.shut = null; off.abort(); box.remove(); anchor.classList.remove('held'); anchor.setAttribute('aria-expanded', 'false'); if (back && anchor.isConnected) anchor.focus(); };
+  pop.shut = shut;
+  anchor.classList.add('held');
+  anchor.setAttribute('aria-expanded', 'true');
+  document.body.append(box);
+  const put = () => {
+    const a = anchor.getBoundingClientRect(), b = box.getBoundingClientRect();
+    box.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, cls === '.list' ? a.right - b.width : a.left + a.width / 2 - b.width / 2)) + 'px';
+    box.style.top = (a.bottom + 6 + b.height > innerHeight - 8 && a.top - b.height - 6 > 8 ? a.top - b.height - 6 : a.bottom + 6) + 'px';
+  };
+  put();
+  addEventListener('pointerdown', e => { if (!box.contains(e.target) && !anchor.contains(e.target)) shut(); }, on);
+  addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); shut(true); } }, on);
+  addEventListener('scroll', e => { if (!box.contains(e.target)) shut(); }, on);
+  addEventListener('resize', () => shut(), on);
+  return shut;
+}
+/** «⋮» в строке списка: действия видны только тогда, когда они нужны. */
+function dots(name, items) {
+  const b = iconButton('menu', T('Действия: {}', name), () => {
+    if (b.classList.contains('held')) return pop.shut?.();
+    const all = items.filter(Boolean).map(([text, f]) => h('button', { type: 'button', role: 'menuitem', onclick: () => { pop.shut?.(); f(b); } }, text));
+    pop(b, '.list', all);
+    all[0]?.parentNode.setAttribute('role', 'menu');
+    all[0]?.focus({ focusVisible: false });
+    all[0]?.parentNode.addEventListener('keydown', e => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); all[(all.indexOf(document.activeElement) + d + all.length) % all.length].focus(); } });
+  }, 'dots');
+  b.removeAttribute('title');
+  b.setAttribute('aria-haspopup', 'menu');
+  return b;
+}
+/** Несколько источников не ответили по одной причине: говорим об этом один раз. Ошибки приходят как «Источник: причина». */
+function trouble(errors, retry, kept) {
+  if (!errors?.length) return null;
+  const by = new Map();
+  for (const e of errors) { const i = e.indexOf(': '), [who, why] = i > 0 ? [e.slice(0, i), e.slice(i + 2)] : ['', e]; by.set(why, [...(by.get(why) || []), who].filter(Boolean)); }
+  const down = [...by.keys()].every(w => /^нет связи/.test(w)) && by.size === 1;
+  const again = h('button.btn', { type: 'button', onclick: async () => { again.disabled = true; again.textContent = T('Пробую…'); try { await retry(); } finally { again.disabled = false; again.textContent = T('Повторить'); } } }, 'Повторить');
+  return h('div.note.neterr', { role: 'status' }, h('div', {}, down ? h('b', {}, 'Нет связи с интернетом') : [...by].map(([why, who]) => h('p', { 'data-raw': '' }, h('b', {}, T(why).replace(/^./, c => c.toUpperCase())), who.length > 0 && h('small', {}, who.join(', ')))),
+    kept && h('small', {}, 'Показано сохранённое.')), retry && again);
+}
+/** Главный цвет значка сайта, чтобы им светился ромб на вкладке. Серым и чёрно-белым значкам достаётся цвет текста: на тёмной теме он белый. */
+const shines = new Map();
+function shine(src) {
+  if (!shines.has(src)) {
+    if (shines.size > 300) shines.clear();
+    shines.set(src, new Promise(ok => {
+      const i = new Image();
+      i.onerror = () => ok('');
+      i.onload = () => {
+        try {
+          const c = document.createElement('canvas'), n = c.width = c.height = 24, g = c.getContext('2d', { willReadFrequently: true });
+          g.drawImage(i, 0, 0, n, n);
+          const d = g.getImageData(0, 0, n, n).data, by = Array.from({ length: 12 }, () => [0, 0, 0, 0]);
+          let solid = 0, color = 0;
+          for (let k = 0; k < d.length; k += 4) {
+            if (d[k + 3] < 120) continue;
+            solid++;
+            const r = d[k] / 255, gr = d[k + 1] / 255, b = d[k + 2] / 255, hi = Math.max(r, gr, b), lo = Math.min(r, gr, b), v = hi - lo;
+            if (v < .09 || v / (hi || 1) < .22) continue;
+            const hue = (hi === r ? (gr - b) / v + 6 : hi === gr ? (b - r) / v + 2 : (r - gr) / v + 4) % 6 * 60, w = v + .15, x = by[Math.floor(hue / 30 + .5) % 12];
+            color++; x[0] += w; x[1] += Math.cos(hue * Math.PI / 180) * w; x[2] += Math.sin(hue * Math.PI / 180) * w; x[3] += v / (hi || 1) * w;
+          }
+          if (!solid || color / solid < .08) return ok('');
+          const x = by.reduce((a, b) => b[0] > a[0] ? b : a), hue = (Math.atan2(x[2], x[1]) * 180 / Math.PI + 360) % 360;
+          // Тёмный цвет осветляется: светиться он должен и на тёмной полосе вкладок.
+          ok(`hsl(${Math.round(hue)} ${Math.round(Math.min(95, Math.max(55, x[3] / x[0] * 100)))}% ${hue > 210 && hue < 300 ? 70 : 60}%)`);
+        } catch { ok(''); }
+      };
+      i.src = src;
+    }));
+  }
+  return shines.get(src);
+}
+/** Значки страниц самого Vigil. */
+const OWN = { history: 'clock', bookmarks: 'star', passwords: 'lock', downloads: 'down', settings: 'gear', games: 'game', patches: 'bolt', news: 'file', alerts: 'bell', extensions: 'work', profiles: 'user', tasks: 'dock', import: 'folder', start: 'brush' };
+const ownIcon = url => OWN[/^(?:vigil:|https?:\/\/vigil\.localhost).*?\/(\w+)\.html/.exec(url || '')?.[1]] || '';

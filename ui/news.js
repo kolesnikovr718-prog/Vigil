@@ -8,10 +8,10 @@ function draw() {
   chips.replaceChildren(chip('', 'Все'), chip('*', 'Патчи и обновления'), ...src.map(s => chip(s, s)));
   const list = data.items.filter(i => !only || (only === '*' ? i.patch : i.source === only));
   box.replaceChildren(
-    ...(data.errors || []).map(e => h('p.note', {}, e)),
+    ...[trouble(data.errors, () => load(true), list.length > 0)].filter(Boolean),
     list.length ? h('div.items', {}, list.map(i => h('a.item' + (i.image ? '' : '.bare'), { href: i.url }, h('h3', { 'data-raw': '' }, i.title), i.image && img(i.image), h('p', { 'data-raw': '' }, i.text),
       h('div.meta', {}, h('span', {}, i.source), h('span', {}, ago(i.time)), i.patch && h('span.tag', {}, 'патч')))))
-      : h('p.muted', {}, 'Новостей нет. Проверьте интернет и список лент в настройках.'));
+      : data.errors?.length ? '' : blank('file', 'Новостей пока нет', 'Ленты выбираются в настройках.', 'Открыть настройки', '/settings.html#news'));
 }
 async function load(force) {
   if (!data.items.length) box.replaceChildren(h('p.muted', {}, 'Загружаю ленты…'));

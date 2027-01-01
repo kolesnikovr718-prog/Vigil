@@ -20,7 +20,7 @@ function draw(items) {
       h('button', { type: 'button', role: 'menuitem', 'aria-label': 'Мельче', onclick: () => go('zoom', { to: -1 }) }, icon('minus')),
       pct = h('button.pct', { type: 'button', role: 'menuitem', title: 'Вернуть 100%', onclick: () => go('zoom', { to: 0 }) }, i.zoom + '%'),
       h('button', { type: 'button', role: 'menuitem', 'aria-label': 'Крупнее', onclick: () => go('zoom', { to: 1 }) }, icon('plus')));
-    return h('button.pick', { type: 'button', role: 'menuitem', disabled: i.off, onclick: () => go('menu.pick', { value: i.id }) }, i.tint ? h('i.dot.c' + i.tint) : i.icon && icon(i.icon), h('span', i.raw ? { 'data-raw': '' } : {}, i.text), i.on && icon('check'), i.key && h('kbd', {}, i.key));
+    return h('button.pick', { type: 'button', role: 'menuitem', disabled: i.off, onclick: () => go('menu.pick', { value: i.id }) }, i.tint ? h('i.dot.c' + i.tint) : i.icon && icon(i.icon), h('span', i.raw ? { 'data-raw': '' } : {}, i.text), i.on && icon('check'), i.more && icon('chevron'), i.key && h('kbd', {}, i.key));
   }));
   document.activeElement?.blur();
   last = '';

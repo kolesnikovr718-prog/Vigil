@@ -34,7 +34,7 @@ const blocks = {
   },
   bookmarks: s => tiles(s),
   patches: () => fill('Свежие патчи', '/patches.html', 'Все патчи', 'patches', 'low', d =>
-    d.items.length ? h('div', {}, d.items.slice(0, 4).map(patchRow)) : d.errors[0] ? h('p.muted', {}, d.errors[0]) : blank('bolt', 'Патчей пока нет', 'Добавьте игры, и их патчи появятся здесь.', 'Добавить игру', '/games.html#new')),
+    d.items.length ? h('div', {}, d.items.slice(0, 4).map(patchRow)) : d.errors[0] ? trouble(d.errors, () => vigil.call('hub', { force: true })) : blank('bolt', 'Патчей пока нет', 'Добавьте игры, и их патчи появятся здесь.', 'Добавить игру', '/games.html#new')),
   games: () => {
     const all = h('a', { href: '/games.html' }, 'Все игры'), body = h('div.wait.low'), el = h('section.block.gameblock', {}, h('div.head', {}, h('h2', {}, 'Ваши игры'), all), body);
     el.done = vigil.call('hub').then(d => {
@@ -77,28 +77,35 @@ const blocks = {
       if (seen.news === key) return;
       seen.news = key;
       body.replaceChildren(...(list.length ? list.map(i => h('a', { href: i.url }, h('b', {}, i.title), h('span.meta', {}, h('span', {}, i.source), h('span', {}, ago(i.time)), i.patch && h('span.tag', {}, 'патч'))))
-        : [h('p.muted', {}, d.errors[0] || 'Новостей пока нет.')]), h('a.briefall', { href: '/news.html' }, 'Все новости'));
+        : [trouble(d.errors, () => vigil.call('news', { force: true }).then(places.news)) || h('p.muted', {}, 'Новостей пока нет.')]), h('a.briefall', { href: '/news.html' }, 'Все новости'));
     };
     el.done = vigil.call('news').then(d => places.news(d), e => places.news({ items: [], errors: [e.message] }));
     return el;
   },
 };
 // ---------- свои сайты ----------
-let editing = null; // номер плитки в правке, -1 — новая
 /** Пока человек ничего не менял, здесь стоят первые закладки. С первой правкой список становится своим, и закладки его больше не трогают. */
 const pinned = s => s.general.tiles || s.general.bookmarks.filter(b => b.url).slice(0, 16).map(b => ({ title: b.title, url: b.url }));
 const address = v => { v = v.trim(); return !v || /^[a-z][a-z\d+.-]*:/i.test(v) && !/^[^/]+:\d/.test(v) ? v : 'https://' + v; };
+const putTiles = next => vigil.set('general.tiles', next);
+/** Правка открывается у самой плитки. `i` меньше нуля — новый сайт. */
+function tileForm(anchor, list, i) {
+  if (anchor.classList.contains('held')) return pop.shut();
+  const old = list[i], url = h('input', { value: old?.url || '', placeholder: 'twitch.tv', 'aria-label': 'Адрес сайта', spellcheck: false }), name = h('input', { value: old?.title || '', placeholder: 'Можно не заполнять', 'aria-label': 'Название', maxLength: 100 }), bad = h('p.bad', { role: 'alert', hidden: true });
+  const shut = pop(anchor, '.sitepop', h('form', { onsubmit: async e => {
+    e.preventDefault();
+    const t = { title: name.value.trim(), url: address(url.value) }, next = [...list];
+    try { const u = new URL(t.url); t.url = u.href; if (!t.title) t.title = u.hostname.replace(/^www\./, ''); } catch { /* об адресе скажет браузер */ }
+    old ? next.splice(i, 1, t) : next.push(t);
+    try { await putTiles(next); shut(); } catch (x) { bad.textContent = T(x.message).replace(/^./, c => c.toUpperCase()); bad.hidden = false; url.focus(); }
+  } }, old ? [h('label', {}, 'Название', name), h('label', {}, 'Адрес', url)] : [h('label', {}, 'Адрес', url), h('label', {}, 'Название', name)], bad,
+    h('div.btns', {}, h('button.btn.main', { type: 'submit' }, old ? 'Сохранить' : 'Добавить'), old && h('button.btn', { type: 'button', onclick: () => putTiles(list.filter((_, n) => n !== i)).then(() => shut(), () => {}) }, 'Убрать'))));
+  (old ? name : url).focus();
+  if (old) name.select();
+}
 function tiles(s) {
   const nav = h('nav.sites', { 'aria-label': 'Мои сайты' }), el = h('section.block.marks', {}, nav), list = pinned(s);
-  const put = next => {
-    // Новый список придёт раньше ответа, и форма к тому времени уже должна быть закрыта.
-    const was = editing;
-    editing = null;
-    return vigil.set('general.tiles', next).catch(e => { editing = was; throw e; });
-  };
   const again = () => freshTiles(S);
-  const open = i => { editing = i; again().querySelector('.siteform input')?.focus(); };
-  const shut = () => { editing = null; again(); };
   // Перестановка мышью: плитка идёт за курсором, соседи уступают место.
   const carry = (box, e) => {
     if (e.button || e.target.closest('button')) return;
@@ -122,28 +129,19 @@ function tiles(s) {
       addEventListener('click', eat, true);
       setTimeout(() => removeEventListener('click', eat, true), 50);
       const next = [...nav.querySelectorAll('.site')].map(c => list[was.indexOf(c)]);
-      if (next.some((t, i) => t !== list[i])) put(next).then(again, () => again());
+      if (next.some((t, i) => t !== list[i])) putTiles(next).then(again, again);
     };
     addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
   };
-  const shift = (i, d) => { const to = i + d, next = [...list]; if (!next[to]) return; [next[i], next[to]] = [next[to], next[i]]; put(next).then(() => again().querySelectorAll('.siteedit')[to]?.focus(), () => {}); };
+  const shift = (i, d) => { const to = i + d, next = [...list]; if (!next[to]) return; [next[i], next[to]] = [next[to], next[i]]; putTiles(next).then(() => again().querySelectorAll('.siteedit')[to]?.focus(), () => {}); };
   nav.append(...list.map((b, i) => {
-    const box = h('div.site' + (editing === i ? '.on' : ''), {}, h('a', { href: b.url, title: b.url, draggable: false }, face(b), h('span', { 'data-raw': '' }, b.title)),
-      h('button.siteedit', { type: 'button', title: 'Изменить или убрать', 'aria-label': T('Изменить: {}', b.title), onclick: () => editing === i ? shut() : open(i), onkeydown: e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); shift(i, d); } } }, icon('menu')));
+    const edit = h('button.siteedit', { type: 'button', title: 'Изменить или убрать', 'aria-label': T('Изменить: {}', b.title), onclick: () => tileForm(edit, list, i), onkeydown: e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); shift(i, d); } } }, icon('menu'));
+    const box = h('div.site', {}, h('a', { href: b.url, title: b.url, draggable: false }, face(b), h('span', { 'data-raw': '' }, b.title)), edit);
     box.addEventListener('pointerdown', e => carry(box, e));
     return box;
-  }), list.length < 32 && h('button.siteadd', { type: 'button', onclick: () => editing === -1 ? shut() : open(-1) }, h('span.sitepic', {}, icon('plus')), h('span', {}, 'Добавить')));
-  if (editing !== null && (editing === -1 || list[editing])) {
-    const old = list[editing], url = h('input', { value: old?.url || '', placeholder: 'Адрес, например twitch.tv', 'aria-label': 'Адрес сайта', spellcheck: false }), name = h('input', { value: old?.title || '', placeholder: 'Название, можно не заполнять', 'aria-label': 'Название', maxLength: 100 }), bad = h('p.note', { role: 'alert', hidden: true });
-    el.append(h('form.siteform', { onsubmit: async e => {
-      e.preventDefault();
-      const t = { title: name.value.trim(), url: address(url.value) }, next = [...list];
-      try { const u = new URL(t.url); t.url = u.href; if (!t.title) t.title = u.hostname.replace(/^www\./, ''); } catch { /* об адресе скажет браузер */ }
-      editing === -1 ? next.push(t) : next.splice(editing, 1, t);
-      try { await put(next); again(); } catch (x) { bad.textContent = x.message; bad.hidden = false; url.focus(); }
-    }, onkeydown: e => { if (e.key === 'Escape') shut(); } }, url, name, h('div.btns', {}, h('button.btn.main', { type: 'submit' }, old ? 'Сохранить' : 'Добавить'),
-      old && h('button.btn', { type: 'button', onclick: () => put(list.filter((_, i) => i !== editing)).then(again, () => {}) }, 'Убрать с главной'), h('button.btn', { type: 'button', onclick: shut }, 'Отмена')), bad));
-  }
+  }));
+  const add = h('button.siteadd', { type: 'button', onclick: () => tileForm(add, list, -1) }, h('span.sitepic', {}, icon('plus')), h('span', {}, 'Добавить'));
+  if (list.length < 32) nav.append(add);
   return el;
 }
 function freshTiles(s) {
@@ -156,13 +154,7 @@ function freshTiles(s) {
 let D = null;
 const seen = {}, places = {};
 const keep = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch { return ''; } };
-/** Значок сайта. Пока он не пришёл или его нет, видна буква. */
-function face(b) {
-  const host = /^https?:\/\/([^/]+)/.exec(b.url)?.[1] || '', name = host.replace(/^www\./, '') || b.title;
-  const el = h('span.sitepic', { 'data-raw': '' }, h('i', {}, (name.match(/[\p{L}\p{N}]/u)?.[0] || '•').toUpperCase()));
-  if (host) { const i = h('img', { src: `https://${host}/favicon.ico`, alt: '', referrerpolicy: 'no-referrer', onload: () => { i.classList.add('ok'); el.classList.add('has'); }, onerror: () => i.remove() }); el.append(i); }
-  return el;
-}
+const face = sitePic;
 const hours = m => m < 60 ? `${m} мин` : `${(m / 60).toFixed(m < 6000 ? 1 : 0).replace('.', ',')} ч`;
 function cover(g) {
   const s = g.status, art = h('span.art', {}, h('i', { 'data-raw': '' }, (g.name.match(/[\p{L}\p{N}]/u)?.[0] || '•').toUpperCase()), h('span.flags'));

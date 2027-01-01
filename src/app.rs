@@ -42,7 +42,6 @@ mod extensions;
 mod logins;
 mod loose;
 mod side;
-pub mod stage;
 mod syncing;
 
 #[derive(Clone, Copy, Debug)]
@@ -79,9 +78,6 @@ pub enum From {
     Shell,
     Panel,
     Menu,
-    /// Рамка оверлея и окно второго монитора.
-    Over,
-    Deck,
     /// Вкладки внизу окна, закрепы сбоку, карточка с вопросом.
     Strip,
     Side,
@@ -193,10 +189,15 @@ pub enum UserEvent {
     /// Вошли в сервис синхронизации: адрес сервиса, токен, аккаунт, логин.
     SyncLogin(From, u64, Result<(String, String, String, String), String>),
     SyncService(From, u64, Result<String, String>),
-    /// Нажато сочетание, занятое для всей Windows.
-    Hotkey(i32),
-    /// Мониторы могли измениться.
-    Screens,
+}
+
+/// О чём браузер хочет сказать сам: прошлый раз закончился сбоем, или человек решил сообщить о проблеме.
+#[derive(Default)]
+struct Trouble {
+    /// crash | ask
+    kind: &'static str,
+    /// Вкладки прошлого раза, которые сами не открылись.
+    left: Vec<SavedTab>,
 }
 
 struct Tab {
@@ -581,7 +582,6 @@ pub struct App {
     helper: Option<(u32, WebView, Instant)>,
     ext: extensions::Bench,
     sync: syncing::Sync,
-    stage: stage::Stage,
     strip: Option<WebView>,
     side: Option<WebView>,
     pins: Vec<pins::Pin>,
@@ -590,6 +590,8 @@ pub struct App {
     want: Vec<(u32, loose::Spot)>,
     card: Option<WebView>,
     card_now: Option<care::Card>,
+    trouble: Option<Trouble>,
+    steady: bool,
     vault: Vault,
     offers: Vec<logins::Offer>,
     offer_n: u32,
@@ -598,6 +600,8 @@ pub struct App {
     proven: Option<Instant>,
     /// Файл с паролями, который только что прочитан: его предложим удалить.
     csv: Option<std::path::PathBuf>,
+    /// Куда лёг последний отчёт о проблеме.
+    reported: Option<std::path::PathBuf>,
     /// Вкладка отдельного окна, в котором карточка; None — основное.
     card_for: Option<u32>,
     /// О какой вкладке карточка.
@@ -692,8 +696,8 @@ const OFFSTAGE: f64 = 9000.0;
 impl App {
     /// `fresh` — первый запуск на этом компьютере, `note` — что случилось с настройками при чтении.
     pub fn new(
-        window: Window, pip_window: Window, stage: stage::Stage, proxy: EventLoopProxy<UserEvent>, dir: PathBuf, first: Option<String>,
-        loaded: Settings, note: Option<String>, fresh: bool,
+        window: Window, pip_window: Window, proxy: EventLoopProxy<UserEvent>, dir: PathBuf, first: Option<String>,
+        loaded: Settings, note: Option<String>, fresh: bool, past: crate::report::Past,
     ) -> Self {
         // Остаток прерванного переноса: копии чужих данных не должны лежать на диске.
         let _ = std::fs::remove_dir_all(dir.join("import-tmp"));
@@ -863,7 +867,6 @@ impl App {
             helper: None,
             ext: bench,
             sync: syncer,
-            stage,
             strip: None,
             side: None,
             pins: vec![],
@@ -871,11 +874,14 @@ impl App {
             want: vec![],
             card: None,
             card_now: None,
+            trouble: None,
+            steady: false,
             offers: vec![],
             offer_n: 0,
             login_for: None,
             proven: None,
             csv: None,
+            reported: None,
             card_for: None,
             card_was: 0,
             card_size: (1.0, 1.0),
@@ -902,8 +908,7 @@ impl App {
         app.sides();
         app.set_tray();
         app.owe_wipe();
-        app.restore(first, session);
-        app.stage_keys();
+        app.restore(first, session, past);
         app.selftest_start();
         app
     }
@@ -918,7 +923,13 @@ impl App {
         self.shell.is_some()
     }
 
-    fn restore(&mut self, first: Option<String>, saved: Option<Session>) {
+    fn restore(&mut self, first: Option<String>, saved: Option<Session>, past: crate::report::Past) {
+        let mut saved = saved;
+        if past.crashed {
+            let on = self.settings.read().unwrap().general.restore;
+            // Вкладки после сбоя предлагаем вернуть, даже если обычно они не открываются.
+            self.trouble = Some(Trouble { kind: "crash", left: if on { vec![] } else { saved.as_mut().map(|s| std::mem::take(&mut s.tabs)).unwrap_or_default() }, ..Trouble::default() });
+        }
         let s = saved.filter(|_| self.settings.read().unwrap().general.restore).unwrap_or_default();
         let names = if s.spaces.is_empty() { ["Основное", "Игры", "Учёба", "Работа"].map(|n| tongue::t(n).to_string()).to_vec() } else { s.spaces };
         self.spaces = names.into_iter().zip(1..).map(|(name, id)| Space { id, name, tint: deck::tint_of(s.tints.get(id as usize - 1), id as usize - 1), last: 0 }).collect();
@@ -949,8 +960,13 @@ impl App {
         self.sort_pinned();
         self.fit(s.outer);
         self.maximized = s.maximized;
+        if past.again {
+            // Сбой повторился сразу после запуска: вкладки на месте, но спят, пока их не выберут.
+            self.want.clear();
+        }
         match first {
             Some(u) => self.open(&u),
+            None if past.again => self.open(&url::page("home")),
             None => match self.tabs.get(s.active).filter(|t| t.space == self.space && !self.want.iter().any(|w| w.0 == t.id)).map(|t| t.id).or(self.mine().first().copied()) {
                 Some(id) => self.select(id),
                 None if self.fresh => self.open(&url::page("start")),
@@ -1021,7 +1037,7 @@ impl App {
     pub fn save(&mut self) {
         let max = self.window.is_maximized();
         // Приватные вкладки не оставляют следов на диске.
-        let keep: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private && !self.made(t.id)).collect();
+        let keep: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private).collect();
         let s = Session {
             maximized: max,
             outer: self.size,
@@ -1044,7 +1060,6 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
-        self.stage_shutdown();
         self.save();
         self.card = None;
         self.side = None;
@@ -1060,6 +1075,7 @@ impl App {
         }
         self.ai.engines.close();
         self.saver.flush(Duration::from_secs(8));
+        crate::report::disarm();
         self.update_finish();
     }
 
@@ -1245,9 +1261,6 @@ impl App {
     }
 
     fn bounds(&self, from: From) -> Rect {
-        if let Some(r) = self.stage_bounds(from) {
-            return r;
-        }
         if self.pip.is_some_and(|p| from == From::Tab(p)) {
             let s = self.pip_window.inner_size();
             return Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: tao::dpi::PhysicalSize::new(s.width.max(1), s.height.max(1)).into() };
@@ -1366,7 +1379,6 @@ impl App {
             From::Shell => self.shell.as_ref(),
             From::Panel => self.panel.as_ref(),
             From::Menu => self.menu.as_ref(),
-            From::Over | From::Deck => self.stage_view(who),
             From::Strip => self.strip.as_ref(),
             From::Side => self.side.as_ref(),
             From::Card => self.card.as_ref(),
@@ -1619,7 +1631,8 @@ impl App {
     /// Показывает меню у точки в координатах полосы вкладок.
     fn open_menu(&mut self, from: From, kind: &str, tab: u32, x: f64, y: f64) {
         // Щелчок по кнопке открытого меню его закрывает, а не открывает заново.
-        if matches!(kind, "main" | "loads" | "voice" | "spaces") && self.menu_kind == kind && (self.menu_at.is_some() || self.menu_closed.elapsed() < Duration::from_millis(250)) {
+        let open = if self.menu_kind.starts_with("main") { "main" } else { self.menu_kind.as_str() };
+        if matches!(kind, "main" | "loads" | "voice" | "spaces") && open == kind && (self.menu_at.is_some() || self.menu_closed.elapsed() < Duration::from_millis(250)) {
             self.menu_kind.clear();
             return self.hide_menu(true);
         }
@@ -1666,39 +1679,56 @@ impl App {
         if let Some(v) = self.popup_items(kind, tab) {
             return v;
         }
-        if kind == "main" {
+        if kind.starts_with("main") {
             let a = self.tab(self.active);
             let web = a.is_some_and(|t| t.view.is_some());
+            let sub = |id: &str, icon: &str, text: &str| json!({"id": id, "icon": icon, "text": text, "more": true});
+            let pic = |id: &str, icon: &str, text: &str, key: &str| json!({"id": id, "icon": icon, "text": text, "key": crate::keys::label(key)});
+            if kind == "main.page" {
+                return json!([
+                    json!({"id": "main.back", "icon": "back", "text": "Эта страница"}),
+                    sep(),
+                    item("tool.page", if a.is_some_and(|t| t.translate) { "Показать оригинал страницы" } else { "Перевести страницу" }, "Alt+T", web),
+                    item("tool.read", "Прочитать вслух с переводом", "", web),
+                    item("tool.pip", "Видео в отдельном окне", "Alt+P", web),
+                    sep(),
+                    item("find", "Найти на странице", "Ctrl+F", web),
+                    item("print", "Печать", "Ctrl+P", web),
+                    item("devtools", "Инструменты разработчика", "F12", web),
+                ]);
+            }
+            if kind == "main.more" {
+                return json!([
+                    json!({"id": "main.back", "icon": "back", "text": "Ещё"}),
+                    sep(),
+                    item("page.tasks", "Вкладки и память", "Shift+Esc", true),
+                    item("page.profiles", "Игровые профили", "", true),
+                    item("page.extensions", "Расширения", "", true),
+                    item("page.import", "Перенести из другого браузера", "", true),
+                    sep(),
+                    item("full", "Полный экран", "F11", true),
+                    item("tool.panel", if self.panel_open { "Закрыть панель переводчика" } else { "Панель переводчика" }, "", true),
+                    if self.layout_kind() == "left" { Value::Null } else { item("pins.toggle", if self.pins_shown() { "Открепить левую панель" } else { "Закрепить левую панель" }, "", true) },
+                    sep(),
+                    item("trouble", "Сообщить о проблеме", "", true),
+                ]);
+            }
             return json!([
-                item("new", "Новая вкладка", "Ctrl+T", true),
-                item("private", "Приватная вкладка", "Ctrl+Shift+N", true),
+                pic("new", "plus", "Новая вкладка", "Ctrl+T"),
+                pic("private", "mask", "Приватная вкладка", "Ctrl+Shift+N"),
                 sep(),
-                item("page.history", "История", "Ctrl+H", true),
-                item("loads", "Загрузки", "Ctrl+J", true),
-                item("page.bookmarks", "Закладки", "Ctrl+Shift+O", true),
-                item("page.passwords", "Пароли", "", true),
-                item("page.import", "Перенести из другого браузера", "", true),
-                sep(),
-                item("tool.page", if a.is_some_and(|t| t.translate) { "Показать оригинал страницы" } else { "Перевести страницу" }, "Alt+T", web),
-                item("tool.read", "Прочитать вслух с переводом", "", web),
-                item("tool.pip", "Видео в отдельном окне", "Alt+P", web),
-                item("tool.panel", if self.panel_open { "Закрыть панель переводчика" } else { "Панель переводчика" }, "", true),
+                pic("page.history", "clock", "История", "Ctrl+H"),
+                pic("loads", "down", "Загрузки", "Ctrl+J"),
+                pic("page.bookmarks", "star", "Закладки", "Ctrl+Shift+O"),
+                pic("page.passwords", "lock", "Пароли", ""),
+                pic("page.games", "game", "Игры", ""),
                 sep(),
                 {"zoom": (a.map_or(1.0, |t| t.zoom) * 100.0).round()},
-                item("find", "Найти на странице", "Ctrl+F", web),
-                item("print", "Печать", "Ctrl+P", web),
-                item("full", "Полный экран", "F11", true),
-                item("devtools", "Инструменты разработчика", "F12", web),
+                sub("main.page", "file", "Эта страница"),
+                sub("main.more", "dock", "Ещё"),
                 sep(),
-                item("page.games", "Игры", "", true),
-                item("page.profiles", "Игровые профили", "", true),
-                if stage::OVERLAY { item("stage.over", "Игровой оверлей", &self.settings.read().unwrap().stage.key_show, true) } else { Value::Null },
-                item("stage.second", "Второй монитор", "", true),
-                if self.layout_kind() == "left" { Value::Null } else { item("pins.toggle", if self.pins_shown() { "Открепить левую панель" } else { "Закрепить левую панель" }, "", true) },
-                item("page.tasks", "Вкладки и память", "Shift+Esc", true),
-                item("page.extensions", "Расширения", "", true),
-                item("page.settings", "Настройки", "", true),
-                item("quit", "Закрыть Vigil", "", true),
+                pic("page.settings", "gear", "Настройки", ""),
+                pic("quit", "close", "Закрыть Vigil", ""),
             ]);
         }
         let reopen = item("reopen", "Вернуть закрытую вкладку", "Ctrl+Shift+T", !self.closed.is_empty());
@@ -1722,8 +1752,6 @@ impl App {
             if air.is_some() { item("air", if follow { "Не сообщать об эфирах" } else { "Сообщать об эфирах" }, "", true) } else { Value::Null },
             sep(),
             item("tear", "В отдельное окно", "", mine.len() > 1 || t.pin > 0),
-            if stage::OVERLAY { item("stage.over", "Показать в оверлее", "", site) } else { Value::Null },
-            item("stage.second", "На второй монитор", "", site),
             sep(),
             item("close", "Закрыть", "Ctrl+W", true),
             item("others", "Закрыть другие вкладки", "", loose(&mine)),
@@ -1735,6 +1763,16 @@ impl App {
 
     fn menu_pick(&mut self, what: &str) {
         let id = self.menu_tab;
+        if let Some(k) = match what {
+            "main.back" => Some("main"),
+            "main.page" | "main.more" => Some(what),
+            _ => None,
+        } {
+            // Раздел открывается на месте меню, второе окошко рядом не нужно.
+            self.menu_kind = k.into();
+            let items = self.menu_items(k, id);
+            return self.push(&self.menu, "menu", &items);
+        }
         if what == "pins.look" {
             // Окошко выбора открывается на месте меню.
             self.menu_kind = "look".into();
@@ -1759,6 +1797,7 @@ impl App {
             "quit" => {
                 let _ = self.proxy.send_event(UserEvent::Leave);
             }
+            "trouble" => self.ask_trouble(),
             "tear" => self.tear(id, loose::Spot::Near),
             "air" => {
                 if let Some(c) = self.tab(id).and_then(|t| chat::channel(&t.url)).and_then(|c| crate::onair::login(&c)) {
@@ -1822,10 +1861,6 @@ impl App {
                 }
                 if let Some(s) = what.strip_prefix("pins.") {
                     return self.pin_pick(s, id);
-                }
-                if let Some(s) = what.strip_prefix("stage.") {
-                    let tab = if self.menu_kind == "tab" { id } else { 0 };
-                    return self.stage_menu(s, tab);
                 }
                 if let Some(p) = what.strip_prefix("page.").filter(|p| matches!(*p, "history" | "downloads" | "bookmarks" | "settings" | "extensions" | "import" | "passwords" | "games" | "profiles" | "tasks")) {
                     self.open_page(p);
@@ -1990,12 +2025,23 @@ impl App {
         n == 0 || platform::confirm(&self.window, &tongue::f("Скачиваются файлы: {}. Закрыть браузер и прервать загрузку?", &[&n.to_string()]))
     }
 
-    /// В тестовой сборке движок не сообщает о значках, поэтому берём ссылку со страницы.
+    /// WebKit не сообщает о значках, поэтому берём ссылку со страницы.
     fn dev_icon(&self, id: u32) {
+        let private = self.tab(id).is_none_or(|t| t.private);
         if let Some(v) = self.view(From::Tab(id)) {
             let p = self.proxy.clone();
             let _ = v.evaluate_script_with_callback("document.querySelector('link[rel~=icon]')?.href||''", move |r| {
-                let _ = p.send_event(UserEvent::Icon(id, serde_json::from_str(&r).unwrap_or_default()));
+                let u: String = serde_json::from_str(&r).unwrap_or_default();
+                let _ = p.send_event(UserEvent::Icon(id, u.clone()));
+                // Цвет значка можно прочитать, только когда сам рисунок у нас: по ссылке движок этого не даёт.
+                if u.starts_with("http") && !private {
+                    let p = p.clone();
+                    std::thread::spawn(move || {
+                        if let Some(pic) = crate::http::get(&u, None, 15).ok().filter(|b| b.len() < 300_000).and_then(|b| assets::icon_data(&b)) {
+                            let _ = p.send_event(UserEvent::Icon(id, pic));
+                        }
+                    });
+                }
             });
         }
     }
@@ -2157,7 +2203,6 @@ impl App {
             w.set_focus();
             return;
         }
-        self.call_back(id);
         if let Some(t) = self.tab_mut(id).filter(|t| t.broken == "gone") {
             t.broken = "";
         }
@@ -2263,7 +2308,6 @@ impl App {
         self.shield.reset(id);
         self.own.remove(&id);
         self.shots.retain(|s| s.0 != id);
-        self.stage_closed(id, t.private);
         self.usage.remove(&id);
         if t.private && !self.tabs.iter().any(|t| t.private) {
             // Последняя приватная вкладка уносит с собой и то, что запомнил переводчик.
@@ -2443,9 +2487,12 @@ impl App {
         self.replan();
         self.update_tick();
         self.offers_tick();
+        if !self.steady && self.born.elapsed() > Duration::from_secs(60) {
+            self.steady = true;
+            crate::report::steady();
+        }
         let limit = self.settings.read().unwrap().perf.memory_limit;
         let load = self.load();
-        self.stage_tick();
         self.ext_tick();
         self.listen_tabs();
         if !load.pause {
@@ -2540,7 +2587,6 @@ impl App {
             || id == self.active && !self.tucked
             || self.loose_awake(id)
             || Some(id) == self.pip
-            || self.onstage(id)
             || Some(id) == self.reading_tab
             || self.sound.as_ref().is_some_and(|s| s.tab == id)
             || self.tab(id).is_some_and(|t| t.busy || matches!(t.chat, Some(Some(_))))
@@ -2701,7 +2747,6 @@ impl App {
             let n = std::mem::take(&mut self.held);
             self.announce(&n);
         }
-        self.stage_profile();
         self.replan();
         self.push_state();
         let v = self.profile_state();
@@ -3198,7 +3243,6 @@ impl App {
         self.push(&self.strip, "state", &s);
         self.push(&self.side, "state", &s);
         self.loose_push();
-        self.stage_push();
         self.refresh_popup();
     }
 
@@ -3213,7 +3257,6 @@ impl App {
         for l in &self.loose {
             self.push(&self.loose_view(l.n()), event, data);
         }
-        self.stage_send(event, data);
         if let Some((_, v)) = &self.spare {
             self.push(&Some(v), event, data);
         }
@@ -3229,7 +3272,7 @@ impl App {
             From::Shell => self.shell.as_ref(),
             From::Panel => self.panel.as_ref(),
             From::Menu => self.menu.as_ref(),
-            From::Over | From::Deck | From::Strip | From::Side | From::Card | From::Loose(_) => self.view(from),
+            From::Strip | From::Side | From::Card | From::Loose(_) => self.view(from),
             // Пока ответ готовился, вкладка могла уйти на чужой сайт: ему ответ не отдаём.
             From::Tab(t) => self
                 .tab(t)
@@ -3432,7 +3475,6 @@ impl App {
                     if let Some((_, x, y)) = place {
                         self.eval(id, &format!("window.__vgTab&&__vgTab.at({x},{y})"));
                     }
-                    self.stage_loaded(id, started);
                     let again = !started && self.tab(id).is_some_and(|t| t.translate);
                     self.dirty = true;
                     self.push_state();
@@ -3621,8 +3663,6 @@ impl App {
             }
             UserEvent::Rest { tab, deep, info } => self.rested(tab, deep, &info),
             UserEvent::Cross(id, u) => self.cross(id, &u),
-            UserEvent::Hotkey(id) => self.hotkey(id),
-            UserEvent::Screens => self.screens_changed(),
             UserEvent::Extension(r) => self.ext_answer(r),
             UserEvent::Staged(from, id, r) => self.ext_staged(from, id, r),
             UserEvent::Synced(c, ok) => self.synced(c, ok),
@@ -4159,7 +4199,6 @@ impl App {
             From::Shell => Place::Shell,
             From::Panel => Place::Panel,
             From::Menu => Place::Menu,
-            From::Over | From::Deck => Place::Stage,
             From::Strip | From::Side => Place::Shell,
             From::Card => Place::Card,
             From::Loose(_) => Place::Loose,
@@ -4208,7 +4247,6 @@ impl App {
             "media" => self.heard(id, m),
             c if c.starts_with("login.") => self.login_message(id, page, c, m),
             "link.bg" => self.quiet = Some((id, Instant::now())),
-            "stage.video" => self.stage_media(id, m),
             "pip.drag" if self.pip == Some(id) => {
                 let _ = self.pip_window.drag_window();
             }
@@ -4539,6 +4577,12 @@ impl App {
                 let From::Loose(n) = from else { return ok };
                 return Some(self.loose_command(n, c, a));
             }
+            "report" => return Some(self.save_report()),
+            "report.show" => {
+                if let Some(p) = &self.reported {
+                    platform::open_file(&p.display().to_string(), true);
+                }
+            }
             "log.open" => {
                 let p = log::path(&self.dir);
                 if !p.exists() {
@@ -4569,7 +4613,6 @@ impl App {
                 self.persist();
             }
             "mark.add" | "mark.edit" | "mark.move" | "mark.remove" => return Some(self.mark(cmd, a)),
-            c if c.starts_with("stage") => return Some(self.stage_command(c, a)),
             c if c.starts_with("ext.") => return self.ext_command(from, id, c, a),
             c if c.starts_with("sync") => return self.sync_command(from, id, c, a),
             "theme.pick" => {

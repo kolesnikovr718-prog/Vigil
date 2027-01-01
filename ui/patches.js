@@ -15,14 +15,14 @@ function list() {
   const some = all.filter(p => !game || p.hub === game), items = mine ? some.filter(p => p.mine.length) : some;
   const wants = games.filter(g => (!game || g.id === game) && g.interests), here = game ? '/games.html#' + game : '/games.html';
   // Совпадений нет или интересов нет: говорим об этом и не прячем полный список.
-  const none = !loaded ? 'Загружаю патчи…' : !games.length ? 'Вы пока не следите за патчами.' : !some.length ? 'Патчей пока нет.' : !mine || items.length ? '' : wants.length ? 'В последних патчах нет изменений по вашим интересам.' : 'Вы ещё не выбрали, что для вас важно в этих играх.';
+  const none = !loaded ? 'Загружаю патчи…' : !games.length ? 'Вы пока не следите за патчами.' : !some.length ? errors.length ? '' : 'Патчей пока нет.' : !mine || items.length ? '' : wants.length ? 'В последних патчах нет изменений по вашим интересам.' : 'Вы ещё не выбрали, что для вас важно в этих играх.';
   fillMain(h('div.head', {}, h('h1', {}, 'Патчи'), h('a', { href: here }, 'Игры и интересы')),
     h('div.chips', { role: 'group', 'aria-label': 'Какие изменения показывать' }, [[false, 'Все изменения'], [true, 'Для меня']].map(([v, t]) => h('button.btn' + (mine === v ? '.on' : ''), { type: 'button', 'aria-pressed': String(mine === v), onclick: () => set(v) }, t))),
     h('div.chips', {}, chip('', 'Все игры'), games.map(g => chip(g.id, g.name))),
     none && h('p.muted', { role: 'status' }, none, ' ', mine && some.length > 0 && h('button.btn', { type: 'button', onclick: () => set(false) }, 'Показать все патчи')),
     h('div', {}, items.map(p => h('a.patchrow', { href: '#' + p.gid + (all.some(x => x !== p && x.gid === p.gid) ? '&' + p.hub : '') }, h('b', {}, p.game), h('span', {}, p.title, mine && h('small.why', {}, whys(p).join(', '))),
       h('span.sum', {}, p.mine.length > 0 && h('span.count.me', { title: 'Изменений для вас' }, `Для вас: ${p.mine.length}`), count('buff', p.buffs), count('nerf', p.nerfs), count('new', p.added), count('fix', p.fixes), h('span', {}, ago(p.time)))))),
-    ...errors.map(e => h('p.note', {}, e, '. Показано сохранённое.')), at > 0 && h('p.muted', {}, `Обновлено ${ago(at)}`));
+    trouble(errors, () => vigil.call('hub', { force: true }).then(() => vigil.call('patches')).then(d => { take(d); list(); }), all.length > 0), at > 0 && h('p.muted', {}, `Обновлено ${ago(at)}`));
 }
 const whys = p => [...new Set(p.mine.flatMap(m => m.why))];
 /** Было и стало: «from 12 to 10», «12 → 10», «с 12 до 10» видно с первого взгляда. Слова патча остаются как есть. */

@@ -1,7 +1,7 @@
 if (!window.__vgPip) Object.defineProperty(window, '__vgPip', { enumerable: false, value: (() => {
   // Оставляет на странице только видео. Элемент не переносится, поэтому плеер, субтитры и перевод работают дальше.
   const post = (cmd, m) => window.ipc.postMessage(JSON.stringify({ cmd, ...m }));
-  let sheet, video, ups = [], ui, timer, poll = 0, held = false, ears = null, alone = false;
+  let sheet, video, ups = [], ui, timer;
   const CSS = `html.vg-pip,html.vg-pip body{overflow:hidden!important;background:#000!important}
 html.vg-pip body *{visibility:hidden!important}
 html.vg-pip .vg-up{transform:none!important;translate:none!important;scale:none!important;filter:none!important;contain:none!important;perspective:none!important;will-change:auto!important;clip-path:none!important;mask:none!important;overflow:visible!important;container-type:normal!important;content-visibility:visible!important;opacity:1!important;backdrop-filter:none!important}
@@ -53,38 +53,7 @@ html.vg-pip [data-vigil],html.vg-pip [data-vigil] *{visibility:visible!important
       for (let e = video.parentElement; e && e !== document.documentElement; e = e.parentElement) { e.classList.add('vg-up'); ups.push(e); }
       document.documentElement.classList.add('vg-pip');
   }
-  const tell = () => video && post('stage.video', { paused: video.paused, volume: video.volume, muted: video.muted });
   return {
-    /** Панель оверлея или второго монитора: управление видео снаружи. С only остаётся только видео. Плеер может появиться не сразу. */
-    bare(on, only = true) {
-      clearInterval(poll); poll = 0;
-      if (!on) return this.leave();
-      if (alone !== only) this.leave(true);
-      alone = only;
-      const look = () => {
-        if (video && !video.isConnected) this.leave(true);
-        const v = !video && biggest();
-        if (!v) return;
-        if (only) strip(v); else video = v;
-        ears = new AbortController();
-        for (const e of ['play', 'pause', 'volumechange']) v.addEventListener(e, tell, { signal: ears.signal });
-        tell();
-      };
-      look(); poll = setInterval(look, 700);
-    },
-    /** Пока панели не видно, видео стоит. Продолжается, только если остановили мы, а не человек. */
-    hold(on) {
-      const v = video || biggest();
-      if (on) { if (v && !v.paused) { held = true; v.pause(); } }
-      else if (held) { held = false; v?.play()?.catch(() => {}); }
-    },
-    act(what, to) {
-      const v = video || biggest();
-      if (!v) return;
-      if (what === 'play') v.paused ? v.play()?.catch(() => {}) : v.pause();
-      if (what === 'mute') v.muted = !v.muted;
-      if (what === 'volume') { v.volume = to; if (to > 0) v.muted = false; }
-    },
     enter() {
       if (video) return 0;
       const v = biggest();
@@ -93,9 +62,7 @@ html.vg-pip [data-vigil],html.vg-pip [data-vigil] *{visibility:visible!important
       controls();
       return (video.videoWidth / video.videoHeight) || 16 / 9;
     },
-    leave(keep) {
-      if (!keep) { clearInterval(poll); poll = 0; }
-      ears?.abort(); ears = null;
+    leave() {
       if (!video) return;
       document.documentElement.classList.remove('vg-pip');
       video.classList.remove('vg-v'); ups.forEach(e => e.classList.remove('vg-up')); ups = [];

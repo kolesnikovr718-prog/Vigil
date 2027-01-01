@@ -10,8 +10,6 @@ pub enum Place {
     Shell,
     Panel,
     Menu,
-    /// Оверлей и второй монитор.
-    Stage,
     /// Строка управления отдельного окна.
     Loose,
     /// Карточка с вопросом или сведениями о сайте.
@@ -31,7 +29,6 @@ const S: u8 = 1;
 const P: u8 = 2;
 const M: u8 = 4;
 const T: u8 = 8;
-const O: u8 = 16;
 const L: u8 = 32;
 const C: u8 = 64;
 
@@ -53,7 +50,7 @@ const COMMANDS: &[(&str, u8, Args)] = &[
     ("nav", S | T, &[("value", "s")]),
     ("warm", S | T, &[("value", "s")]),
     ("ready", S, &[]),
-    ("painted", S | P | M | T | O | L | C, &[]),
+    ("painted", S | P | M | T | L | C, &[]),
     ("win.min", S, &[]),
     ("win.max", S, &[]),
     ("win.close", S, &[]),
@@ -86,6 +83,8 @@ const COMMANDS: &[(&str, u8, Args)] = &[
     ("site.rule", C | T, &[("value", "s"), ("kind", "s"), ("to", "b?")]),
     ("site.forget", T, &[("value", "s")]),
     ("log.open", T, &[]),
+    ("report", T | C, &[]),
+    ("report.show", T | C, &[]),
     ("air", T, &[]),
     ("recent", T, &[]),
     ("history.words", T, &[("value", "s")]),
@@ -207,23 +206,6 @@ const COMMANDS: &[(&str, u8, Args)] = &[
     ("ext.cancel", T, &[("value", "s")]),
     ("ext.set", T, &[("value", "s"), ("on", "b")]),
     ("ext.remove", T, &[("value", "s")]),
-    ("stage", T | O, &[]),
-    ("stage.open", T | O, &[]),
-    ("stage.close", T | O, &[]),
-    ("stage.show", T | O, &[("on", "b")]),
-    ("stage.end", O, &[]),
-    ("stage.touch", O, &[("on", "b")]),
-    ("stage.cover", O, &[("on", "b")]),
-    ("stage.put", O, &[("spot", "s"), ("tab", "i?"), ("value", "s?")]),
-    ("stage.chat", O, &[]),
-    ("stage.take", O, &[("spot", "s")]),
-    ("stage.drop", O, &[("spot", "s")]),
-    ("stage.do", O, &[("spot", "s"), ("value", "s"), ("to", "n?")]),
-    ("stage.live", O, &[("spot", "s")]),
-    ("stage.tr", O, &[("spot", "s")]),
-    ("stage.set", O, &[("value", "s"), ("to", "v")]),
-    ("stage.keys", T, &[("show", "s"), ("touch", "s")]),
-    ("stage.win", O, &[("value", "s")]),
     ("sync", T, &[]),
     ("sync.service", T, &[("value", "s")]),
     ("sync.login", T, &[("login", "s"), ("password", "s")]),
@@ -245,7 +227,6 @@ const SITE: &[(&str, Args)] = &[
     ("media", &[("on", "b"), ("loud", "b"), ("long", "b"), ("title", "s"), ("by", "s"), ("volume", "n"), ("game", "s?")]),
     ("chat.lines", &[("gen", "i"), ("items", "v")]),
     ("chat.state", &[("gen", "i"), ("state", "s")]),
-    ("stage.video", &[("paused", "b"), ("volume", "n"), ("muted", "b")]),
     ("pip.drag", &[]),
     ("pip.back", &[]),
     ("pip.close", &[]),
@@ -307,7 +288,6 @@ pub fn check(place: Place, source: &str, body: &str) -> Result<Pass, &'static st
         Place::Panel => P,
         Place::Menu => M,
         Place::Tab => T,
-        Place::Stage => O,
         Place::Loose => L,
         Place::Card => C,
     };

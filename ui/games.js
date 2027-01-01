@@ -166,7 +166,7 @@ function card(g) {
     h('header.gamehero', {}, heroArt(g), h('div.herotext', {}, h('h1', { 'data-raw': '' }, g.name), h('div.herobtns', {},
       g.steam && h('button.btn.main', { type: 'button', onclick: () => client(g) }, icon('play'), 'Открыть в Steam'), g.steam && h('a.btn', { href: store(g.steam), target: '_blank' }, icon('cart'), 'Страница магазина'),
       h('button.btn' + (g.pin ? '.fav' : ''), { type: 'button', 'aria-pressed': String(g.pin), onclick: () => update(g.id, { pin: !g.pin }) }, icon('star'), g.pin ? 'В избранном' : 'В избранное'),
-      OVERLAY && btn('Игровой оверлей', () => run2('stage.show', { on: true })), btn('Второй монитор', () => run2('stage.open', {}))))),
+      ))),
     facts(g),
     h('div.gamecols', {}, h('div', {}, patchBlock(g),
       g.news && h('section.tile', {}, h('h2', {}, 'Новости'), g.status.news.length ? h('ul.gnews', {}, g.status.news.map(n => h('li', {}, h('a', { href: n.url, target: '_blank' }, n.title), ' ', h('small.muted', {}, [n.source, ago(n.time)].filter(Boolean).join(', '))))) : h('p.muted', {}, 'Свежих новостей об игре нет.'))),

@@ -95,7 +95,7 @@ impl App {
         let tabs: Vec<PastTab> = self
             .tabs
             .iter()
-            .filter(|t| !t.private && !self.made(t.id) && t.url.starts_with("http"))
+            .filter(|t| !t.private && t.url.starts_with("http"))
             .map(|t| PastTab { id: t.id, title: t.title.clone(), url: t.url.clone(), icon: t.icon.clone(), open: true })
             .collect();
         follow(&mut self.past, self.launched, news::now(), tabs);

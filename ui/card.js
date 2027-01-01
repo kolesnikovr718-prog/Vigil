@@ -27,6 +27,18 @@ const WHY = {
   cert: ['Соединение небезопасно', 'Сертификат сайта не прошёл проверку: кто-то мог подменить страницу. Vigil не открывает её, чтобы не выдать ваши данные.'],
   bad: ['Страница не открылась', 'Сайт прислал ответ, который не удалось прочитать.'],
 };
+// Отчёт появляется в «Загрузках» только после щелчка. Отправляет его сам человек.
+let sent = null;
+function report(text, quiet) {
+  const box = h('div.report1'), show = () => box.replaceChildren(...(sent ? [h('p', {}, T('Готово: «{}» в папке «Загрузки». Отправьте его разработчику.', sent)), h('div.btns', {}, btn('Показать файл', () => vigil.call('report.show').catch(() => {}), '.main'), btn('Закрыть', () => act('hide')))]
+    : [h('p', {}, text), h('p.muted', {}, 'Паролей и адресов сайтов в нём нет, сам он никуда не уходит.'), h('div.btns', {}, btn('Сохранить отчёт', save, quiet ? '' : '.main'), btn('Не нужно', () => act('hide')))]));
+  const save = async () => { try { sent = (await vigil.call('report')).name; } catch (e) { box.append(h('p.note', { role: 'alert' }, e.message)); return grow(); } show(); grow(); };
+  show();
+  return [box];
+}
+const grow = () => { const r = card.getBoundingClientRect(); vigil.call('card.size', { w: Math.ceil(r.width), h: Math.ceil(r.height) }).catch(() => {}); };
+/** Под упавшей или зависшей страницей отчёт — скромная ссылка: сначала человеку нужна сама страница. */
+const reportLink = () => { const b = h('button.link', { type: 'button', onclick: async () => { try { b.textContent = T('Отчёт «{}» лежит в «Загрузках»', (await vigil.call('report')).name); b.disabled = true; } catch (e) { b.textContent = e.message; } grow(); } }, 'Сохранить отчёт о проблеме'); return h('p', {}, b); };
 const forms = {
   fail: s => [h('div.fallen.failed' + (s.again ? '.again' : ''), {}, broken(s.why), h('h1', {}, WHY[s.why][0]), h('p.site', { 'data-raw': '' }, s.host), h('p', {}, WHY[s.why][1]),
     h('div.btns', {}, h('button.btn.main', { type: 'button', disabled: s.again, onclick: () => act('again') }, s.again ? 'Пробую…' : 'Попробовать снова'),
@@ -55,10 +67,17 @@ const forms = {
       kinds.length ? kinds.map(([k, v]) => h('label.rule', {}, h('span', {}, PERMS[k]?.[0] || k), h('select', { onchange: e => vigil.call('site.rule', { value: s.site, kind: k, to: { yes: true, no: false }[e.target.value] ?? null }).catch(() => {}) },
         [['yes', 'Разрешено'], ['no', 'Запрещено'], ['ask', 'Спрашивать']].map(([a, b]) => h('option', { value: a, selected: (a === 'yes') === v && a !== 'ask' }, b))))) : h('p.muted', {}, 'Этому сайту вы пока ничего не разрешали и не запрещали.')];
   },
+  trouble: s => {
+    const crash = s.kind === 'crash';
+    return [h('header', {}, h('h2', {}, h('span', {}, crash ? 'Vigil закрылся из-за сбоя' : 'Сообщить о проблеме')), iconButton('close', 'Закрыть', () => act('hide'))),
+      crash && h('p', {}, s.left ? 'Вкладки можно вернуть.' : s.kept ? 'Вкладки на месте, ничего не потерялось.' : 'Вкладки снова открыты.'),
+      crash && s.left > 0 && h('div.btns', {}, btn(T('Вернуть вкладки: {}', s.left), () => act('tabs'), '.main')),
+      ...report(crash ? 'Сохранить отчёт о проблеме? Он поможет понять, что сломалось.' : 'Vigil соберёт файл с версией, сведениями о компьютере и последними ошибками.', s.left > 0)];
+  },
   hung: s => [h('h2', {}, h('span', {}, 'Страница не отвечает')), h('p.site', {}, s.title), h('p.muted', {}, 'Можно подождать или загрузить её заново. Введённый текст при перезагрузке пропадёт.'),
-    h('div.btns', {}, btn('Подождать', () => act('wait'), '.main'), btn('Перезагрузить', () => act('again')), btn('Закрыть вкладку', () => act('close')))],
+    h('div.btns', {}, btn('Подождать', () => act('wait'), '.main'), btn('Перезагрузить', () => act('again')), btn('Закрыть вкладку', () => act('close'))), reportLink()],
   gone: s => [h('div.fallen', {}, h('h1', {}, 'Вкладка упала'), h('p.site', {}, s.title), h('p', {}, s.times > 2 ? 'Эта страница падает снова и снова. Возможно, ей не хватает памяти: закройте лишние вкладки.' : 'Страница перестала работать, но остальные вкладки это не задело.'),
-    h('div.btns', {}, btn('Перезагрузить', () => act('again'), '.main'), btn('Закрыть вкладку', () => act('close'))))],
+    h('div.btns', {}, btn('Перезагрузить', () => act('again'), '.main'), btn('Закрыть вкладку', () => act('close'))), reportLink())],
 };
 // Окошко настройки левой панели: маленькая схема окна, в которой панель двигают мышью.
 const tune = (() => {
@@ -123,6 +142,7 @@ function draw(s) {
     const r = card.getBoundingClientRect();
     return void vigil.call('card.size', { w: Math.ceil(r.width), h: Math.ceil(r.height) }).catch(() => {});
   }
+  if (s.mode !== 'trouble') sent = null;
   document.body.className = s.mode;
   card.replaceChildren(...forms[s.mode](s).flat().filter(Boolean));
   const key = s.mode + s.id;

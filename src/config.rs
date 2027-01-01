@@ -1,6 +1,5 @@
 //! Настройки пользователя. Хранятся в `%APPDATA%\Vigil\settings.json`.
 use crate::marks::Mark;
-use crate::screens::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -17,7 +16,6 @@ pub struct Settings {
     pub news: News,
     pub perf: Perf,
     pub general: General,
-    pub stage: Stage,
 }
 
 const VERSION: u32 = 17;
@@ -35,7 +33,6 @@ impl Default for Settings {
             news: News::default(),
             perf: Perf::default(),
             general: General::default(),
-            stage: Stage::default(),
         }
     }
 }
@@ -301,82 +298,14 @@ pub struct Profile {
     pub pause: bool,
     /// Режим локального перевода; пусто — как обычно.
     pub preset: String,
-    /// Свой оверлей профиля; None — общий.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub overlay: Option<Overlay>,
 }
 
 impl Default for Profile {
     fn default() -> Self {
         Self {
             id: String::new(), name: String::new(), path: String::new(), exe: String::new(), tabs: "freeze".into(), mute: false,
-            stop_ai: true, sleep_minutes: None, pause: true, preset: String::new(), overlay: None,
+            stop_ai: true, sleep_minutes: None, pause: true, preset: String::new(),
         }
-    }
-}
-
-/// Оверлей поверх игры и окно второго монитора.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Stage {
-    /// Сочетания для всей Windows; пусто — не занимать.
-    pub key_show: String,
-    pub key_touch: String,
-    pub overlay: Overlay,
-    pub second: Second,
-}
-
-impl Default for Stage {
-    fn default() -> Self {
-        Self { key_show: "Ctrl+Shift+F9".into(), key_touch: "Ctrl+Shift+F10".into(), overlay: Overlay::default(), second: Second::default() }
-    }
-}
-
-/// Что показывать в панели. Адреса из приватных вкладок сюда не попадают.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Source {
-    /// video | chat | guide
-    pub kind: String,
-    pub url: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Overlay {
-    pub place: Place,
-    /// Непрозрачность в процентах.
-    pub opacity: u8,
-    /// Не останавливать видео, пока оверлей скрыт.
-    pub keep_sound: bool,
-    pub source: Source,
-    /// Показывать вместе с привязанной игрой. Действует только в профиле.
-    pub auto: bool,
-}
-
-impl Default for Overlay {
-    fn default() -> Self {
-        Self { place: Place::default(), opacity: 90, keep_sound: false, source: Source::default(), auto: false }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Second {
-    pub place: Place,
-    pub full: bool,
-    pub keep_sound: bool,
-    /// Стрим, чат, гайд.
-    pub show: [bool; 3],
-    pub side: f64,
-    pub split: f64,
-    /// Что было открыто в панелях прошлый раз.
-    pub last: [String; 3],
-}
-
-impl Default for Second {
-    fn default() -> Self {
-        Self { place: Place::default(), full: false, keep_sound: false, show: [true, true, true], side: 0.66, split: 0.55, last: Default::default() }
     }
 }
 
@@ -1024,17 +953,14 @@ mod tests {
     }
 
     #[test]
-    fn data_of_1_1_gets_the_overlay_and_loses_nothing() {
+    fn data_of_1_1_loses_nothing() {
         let d = std::env::temp_dir().join(format!("vigil-set-{}", crate::random_u64()));
         std::fs::create_dir_all(&d).unwrap();
         let old = r#"{"version":11,"theme":{"preset":"sobor"},"general":{"bookmarks":[{"id":"a","parent":"","title":"A","url":"https://a/","pos":"V1"}]},
-            "perf":{"auto_profiles":true,"profiles":[{"id":"p","name":"Игра","path":"C:\\g.exe","tabs":"unload","mute":true}]}}"#;
+            "perf":{"auto_profiles":true,"profiles":[{"id":"p","name":"Игра","path":"C:\\g.exe","tabs":"unload","mute":true,"overlay":{"auto":true}}]},"stage":{"key_show":"","second":{"side":0.5}}}"#;
         std::fs::write(d.join("settings.json"), old).unwrap();
         let s = Settings::load(&d);
         assert_eq!((s.version, s.general.bookmarks[0].id.as_str(), s.perf.profiles[0].mute), (VERSION, "a", true));
-        assert!(s.perf.profiles[0].overlay.is_none(), "оверлей сам не включается");
-        assert!(!s.stage.overlay.auto && s.stage.overlay.source.url.is_empty());
-        assert_eq!((s.stage.key_show.as_str(), s.stage.key_touch.as_str()), ("Ctrl+Shift+F9", "Ctrl+Shift+F10"));
         assert_eq!(std::fs::read_to_string(d.join("backup/settings-v11.json")).unwrap(), old);
     }
 

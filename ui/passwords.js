@@ -12,10 +12,10 @@ async function reveal(l) {
   if (r.unguarded) say('На этом компьютере не настроен ни PIN-код, ни Windows Hello, поэтому подтверждать нечем: пароли здесь увидит любой, кто сел за него.');
   return r.pass;
 }
-async function copy(l, b) {
+async function copy(l) {
   try {
     const pass = await reveal(l);
-    try { await navigator.clipboard.writeText(pass); b.textContent = T('Скопировано'); setTimeout(() => { b.textContent = T('Скопировать'); }, 2000); }
+    try { await navigator.clipboard.writeText(pass); say('Пароль скопирован.', true); setTimeout(() => { if (note.classList.contains('good')) say(''); }, 3000); }
     catch { say('Буфер обмена сейчас недоступен. Нажмите «Скопировать» ещё раз.'); }
   } catch { /* причина уже на странице */ }
 }
@@ -34,10 +34,9 @@ function editor(l) {
 }
 function row(l) {
   if (form?.id === l.id) return editor(l);
-  const b = btn('Скопировать', () => copy(l, b));
-  return h('div.line.mark', {}, h('div', {}, h('b', { 'data-raw': '' }, host(l.site)), h('small', l.user ? { 'data-raw': '' } : {}, l.user || 'Без имени'), l.note && h('small', { 'data-raw': '' }, l.note), open?.id === l.id && h('code.passshown', { 'data-raw': '' }, open.pass)),
+  return h('div.line.mark.pic', {}, sitePic({ url: l.site, title: l.site }), h('div', {}, h('b', { 'data-raw': '' }, host(l.site)), h('small', l.user ? { 'data-raw': '' } : {}, l.user || 'Без имени'), l.note && h('small', { 'data-raw': '' }, l.note), open?.id === l.id && h('code.passshown', { 'data-raw': '' }, open.pass)),
     sure === l.id ? h('div.btns', {}, h('span', {}, 'Удалить этот пароль?'), btn('Удалить', () => { sure = ''; run('logins.remove', { value: l.id }).catch(() => {}); }, '.main'), btn('Оставить', () => { sure = ''; draw(); }))
-      : h('div.btns', {}, btn(open?.id === l.id ? 'Скрыть' : 'Показать', () => show(l)), b, btn('Изменить', () => { form = l; draw(); list.querySelector('form input')?.focus(); }), btn('Удалить', () => { sure = l.id; draw(); })));
+      : dots(host(l.site), [['Скопировать пароль', () => copy(l)], [open?.id === l.id ? 'Скрыть пароль' : 'Показать пароль', () => show(l)], ['Изменить', () => { form = l; draw(); list.querySelector('form input')?.focus(); }], ['Удалить', () => { sure = l.id; draw(); }]]));
 }
 async function dump() {
   if (!confirm(T('Сохранить все пароли в файл? В нём они лежат открытым текстом: прочитать их сможет любой, у кого окажется файл.'))) return;

@@ -30,16 +30,52 @@ function editor(m) {
   }, onkeydown: e => { if (e.key === 'Escape') { form = null; say(''); draw(); } } }, name, url, dir, h('button.btn.main', { type: 'submit' }, m.id ? 'Сохранить' : 'Добавить'), btn('Отмена', () => { form = null; say(''); draw(); }));
 }
 const edit = m => { form = m; draw(); (list.querySelector('form.edit') || main.querySelector('form.edit'))?.querySelector('input').focus(); };
+const drop = m => { if (!m.url && kids(m.id).length) { sure = m.id; return draw(); } run('mark.remove', { id: m.id }).catch(() => {}); };
 function tools(m) {
   if (sure === m.id) return h('div.btns', {}, h('span', {}, `Удалить папку и ${count(m.id)} ${word(count(m.id))}?`), btn('Удалить', () => { sure = null; run('mark.remove', { id: m.id }).catch(() => {}); }, '.main'), btn('Оставить', () => { sure = null; draw(); }));
-  const near = kids(m.parent), i = near.indexOf(m), s = q.value.trim();
-  const go = (before, t) => btn(t === 'Выше' ? '↑' : '↓', () => run('mark.move', { id: m.id, parent: m.parent, before }).then(() => document.getElementById(`${t}-${m.id}`)?.focus()).catch(() => {}), '', { title: t, 'aria-label': `${t}: ${m.title}`, id: `${t}-${m.id}`, disabled: t === 'Выше' ? !i : i === near.length - 1 });
-  return h('div.btns', {}, !s && [go(near[i - 1]?.id || '', 'Выше'), go(near[i + 2]?.id || '', 'Ниже')], btn('Изменить', () => edit(m)), btn('Удалить', () => { if (!m.url && kids(m.id).length) { sure = m.id; return draw(); } run('mark.remove', { id: m.id }).catch(() => {}); }));
+  const near = kids(m.parent), i = near.indexOf(m), go = before => run('mark.move', { id: m.id, parent: m.parent, before }).then(() => document.getElementById('dots-' + m.id)?.focus()).catch(() => {});
+  const b = dots(m.title, [['Изменить', () => edit(m)], ['Удалить', () => drop(m)]]);
+  b.id = 'dots-' + m.id;
+  // С клавиатуры запись переставляют стрелками, пока выбрана её кнопка.
+  b.addEventListener('keydown', e => { if (b.classList.contains('held')) return; if (e.key === 'ArrowUp' && i > 0) { e.preventDefault(); go(near[i - 1].id); } if (e.key === 'ArrowDown' && i < near.length - 1) { e.preventDefault(); go(near[i + 2]?.id || ''); } });
+  return b;
 }
-const link = (m, where) => form?.id === m.id ? editor(m) : h('div.line.mark', {}, h('a', { href: m.url, title: m.url }, h('b', {}, m.title), h('small', {}, where ? where + '. ' + m.url : m.url)), tools(m));
+/** Запись ведут мышью: черта показывает, куда она встанет, а рамка — в какую папку попадёт. */
+function carry(row, m) {
+  row.dataset.id = m.id;
+  row.addEventListener('pointerdown', e => {
+    if (e.button || q.value.trim() || e.target.closest('button:not(.fold)')) return;
+    const y0 = e.clientY, x0 = e.clientX;
+    let on = false, to = null;
+    const clear = () => { for (const x of list.querySelectorAll('.over,.under,.into')) x.classList.remove('over', 'under', 'into'); };
+    const move = p => {
+      if (!on) { if (Math.hypot(p.clientX - x0, p.clientY - y0) < 6) return; on = true; row.setPointerCapture(e.pointerId); row.classList.add('carried'); document.body.classList.add('moving'); }
+      if (p.clientY < 70) scrollBy({ top: -12, behavior: 'instant' }); else if (p.clientY > innerHeight - 70) scrollBy({ top: 12, behavior: 'instant' });
+      clear(); to = null;
+      const rows = [...list.querySelectorAll('.line.mark[data-id]')], at = rows.find(x => p.clientY < x.getBoundingClientRect().bottom) || rows.at(-1), t = at && all.find(x => x.id === at.dataset.id);
+      if (!t || under(t.id, m.id)) return;
+      const r = at.getBoundingClientRect(), k = (p.clientY - r.top) / r.height, near = kids(t.parent).filter(x => x.id !== m.id);
+      if (!t.url && k > .28 && k < .72) { to = { parent: t.id, before: '' }; at.classList.add('into'); }
+      else if (k < .5) { to = { parent: t.parent, before: t.id }; at.classList.add('over'); }
+      else { to = { parent: t.parent, before: near[near.indexOf(t) + 1]?.id || '' }; at.classList.add('under'); }
+    };
+    const end = () => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      if (!on) return;
+      clear(); row.classList.remove('carried'); document.body.classList.remove('moving');
+      const eat = c => { if (row.contains(c.target)) { c.preventDefault(); c.stopPropagation(); } };
+      addEventListener('click', eat, true);
+      setTimeout(() => removeEventListener('click', eat, true), 50);
+      if (to) { if (to.parent) open.add(to.parent); run('mark.move', { id: m.id, ...to }).catch(() => {}); }
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  });
+  return row;
+}
+const link = (m, where) => form?.id === m.id ? editor(m) : carry(h('div.line.mark.pic', {}, sitePic(m), h('a', { href: m.url, title: m.url, draggable: false }, h('b', { 'data-raw': '' }, m.title), h('small', { 'data-raw': '' }, (where ? where + '. ' : '') + m.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))), tools(m)), m);
 function branch(id) {
-  return kids(id).map(m => m.url ? link(m) : h('div.dir', {}, form?.id === m.id ? editor(m) : h('div.line.mark', {},
-    h('button.fold', { type: 'button', 'aria-expanded': String(open.has(m.id)), onclick: () => { open.has(m.id) ? open.delete(m.id) : open.add(m.id); draw(); } }, h('b', {}, m.title), h('small', {}, `Папка, ${count(m.id) || 'пусто'}`)), tools(m)),
+  return kids(id).map(m => m.url ? link(m) : h('div.dir', {}, form?.id === m.id ? editor(m) : carry(h('div.line.mark', {},
+    h('button.fold', { type: 'button', 'aria-expanded': String(open.has(m.id)), onclick: () => { open.has(m.id) ? open.delete(m.id) : open.add(m.id); draw(); } }, h('b', { 'data-raw': '' }, m.title), h('small', {}, `Папка, ${count(m.id) || 'пусто'}`)), tools(m)), m),
     open.has(m.id) && h('div.inside', {}, kids(m.id).length ? branch(m.id) : h('p.muted', {}, 'В папке пусто.'))));
 }
 function draw() {

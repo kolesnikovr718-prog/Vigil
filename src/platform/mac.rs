@@ -409,6 +409,25 @@ pub fn pick_exe() -> Option<String> {
     Some(inner.unwrap_or_else(|| p.to_string_lossy().into_owned()))
 }
 
+fn ask(program: &str, args: &[&str]) -> String {
+    Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+/// Когда включили компьютер, в секундах от 1970 года: «{ sec = 1767225600, usec = 0 } …».
+pub fn booted() -> Option<u64> {
+    ask("/usr/sbin/sysctl", &["-n", "kern.boottime"]).split("sec = ").nth(1)?.split(',').next()?.trim().parse().ok()
+}
+
+/// Сведения о компьютере для отчёта о проблеме.
+pub fn machine() -> Vec<(String, String)> {
+    let gb = ask("/usr/sbin/sysctl", &["-n", "hw.memsize"]).parse::<f64>().unwrap_or(0.0) / 1e9;
+    vec![
+        ("Система".into(), format!("macOS {} ({})", ask("/usr/bin/sw_vers", &["-productVersion"]), ask("/usr/bin/sw_vers", &["-buildVersion"]))),
+        ("Процессор".into(), ask("/usr/sbin/sysctl", &["-n", "machdep.cpu.brand_string"])),
+        ("Память, ГБ".into(), format!("{gb:.1}")),
+    ]
+}
+
 pub fn pick_csv() -> Option<String> {
     let at = usual_folders().first().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     choose(crate::tongue::t("Выберите файл с паролями"), false, &at).map(|p| p.to_string_lossy().into_owned())

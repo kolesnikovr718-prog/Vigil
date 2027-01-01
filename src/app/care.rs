@@ -41,6 +41,8 @@ pub(super) enum Card {
     Login,
     /// Сохранить ли пароль: номер вопроса.
     Save(u32),
+    /// Прошлый раз закончился сбоем, или человек сообщает о проблеме.
+    Trouble,
 }
 
 /// Через сколько после «Подождать» снова спросить о зависшей странице.
@@ -170,6 +172,7 @@ impl App {
                     Some(p) => Card::Plea(p.id),
                     None => match self.offers.iter().find(|o| o.tab == *id) {
                         Some(o) => Card::Save(o.n),
+                        None if self.trouble.is_some() && *id == self.active => Card::Trouble,
                         None => continue,
                     },
                 },
@@ -210,6 +213,7 @@ impl App {
             },
             Some(Card::Side) => Value::Null,
             Some(Card::Login) => json!({"mode": "login", "names": self.login_names()}),
+            Some(Card::Trouble) => self.trouble.as_ref().map_or(Value::Null, |t| json!({"mode": "trouble", "kind": t.kind, "left": t.left.len(), "kept": self.settings.read().unwrap().general.restore})),
             Some(Card::Save(n)) => match self.offer(*n) {
                 Some(o) => json!({"mode": "save", "id": o.n, "site": o.site, "user": o.user, "change": o.change}),
                 None => Value::Null,
@@ -294,6 +298,22 @@ impl App {
                         self.travel(id, &url::resolve(&format!("{} ", h.trim_start_matches("www.").replace('.', " ")), &engine));
                     }
                 }
+                "tabs" => {
+                    for l in self.trouble.as_mut().map(|t| std::mem::take(&mut t.left)).unwrap_or_default() {
+                        let new = self.add_tab(l.url, l.title);
+                        if let Some(t) = self.tab_mut(new) {
+                            t.icon = l.icon;
+                        }
+                    }
+                    self.dirty = true;
+                    self.push_state();
+                    self.push(&self.card, "card", &self.card_state());
+                }
+                "hide" if self.card_now == Some(Card::Trouble) => {
+                    self.trouble = None;
+                    self.hide_card();
+                    self.card_check();
+                }
                 "hide" => {
                     if matches!(self.card_now, Some(Card::Info | Card::Side | Card::Login)) {
                         self.hide_card();
@@ -305,6 +325,41 @@ impl App {
             _ => return Err("нет такой команды".into()),
         }
         Ok(Value::Null)
+    }
+
+    // ---------- отчёт о проблеме ----------
+
+    /// «Сообщить о проблеме» из меню.
+    pub(super) fn ask_trouble(&mut self) {
+        self.trouble.get_or_insert(Trouble { kind: "ask", ..Trouble::default() });
+        self.card_check();
+    }
+
+    /// Собирает файл в «Загрузки». Зовётся только по щелчку человека.
+    pub(super) fn save_report(&mut self) -> Result<Value, String> {
+        let s = self.settings.read().unwrap().clone();
+        let yes = |b: bool| tongue::t(if b { "да" } else { "нет" }).to_string();
+        let awake = self.tabs.iter().filter(|t| t.view.is_some()).count();
+        let screens: Vec<String> = self.window.available_monitors().map(|m| format!("{}x{} {}%", m.size().width, m.size().height, (m.scale_factor() * 100.0).round())).collect();
+        let mut facts: Vec<(String, String)> = vec![
+            ("Версия Vigil".into(), env!("CARGO_PKG_VERSION").into()),
+            ("Движок сайтов".into(), wry::webview_version().unwrap_or_default()),
+        ];
+        facts.extend(platform::machine());
+        facts.extend([
+            ("Мониторы".into(), screens.join(", ")),
+            ("Работает минут".into(), (self.born.elapsed().as_secs() / 60).to_string()),
+            ("Вкладок всего и загружено".into(), format!("{} / {awake}", self.tabs.len())),
+            ("Тема и место вкладок".into(), format!("{}, {}", s.theme.preset, s.theme.tabs)),
+            ("Блокировка рекламы".into(), yes(s.perf.adblock)),
+            ("Идёт перевод".into(), yes(self.sound.is_some())),
+            ("Закрылся из-за сбоя".into(), yes(self.trouble.as_ref().is_some_and(|t| t.kind == "crash"))),
+        ]);
+        let folder = platform::usual_folders().into_iter().next().ok_or("папка «Загрузки» не нашлась")?;
+        let p = crate::report::save(&folder, &crate::report::text(&self.dir, &facts))?;
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.reported = Some(p);
+        Ok(json!({"name": name}))
     }
 
     // ---------- разрешения ----------
@@ -617,6 +672,7 @@ impl App {
             return;
         }
         log::note("движок", "WebView2 завершился, Vigil перезапускается");
+        crate::report::keep();
         self.save();
         self.saver.flush(Duration::from_secs(5));
         // Это не выход: после перезапуска человек продолжит с того же места и с теми же входами.

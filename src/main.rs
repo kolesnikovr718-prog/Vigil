@@ -25,6 +25,7 @@ mod onair;
 mod patch;
 mod played;
 mod profiles;
+mod report;
 mod pins;
 mod platform;
 mod rest;
@@ -90,6 +91,7 @@ fn main() {
     if let Err(e) = store::ready(&dir) {
         return fatal(&e);
     }
+    let fell = report::fell(&dir);
     log::open(&dir, &format!("Vigil {}, WebView2 {}", env!("CARGO_PKG_VERSION"), wry::webview_version().unwrap_or_default()));
     if wry::webview_version().is_err() {
         log::note("запуск", "движок WebView2 не найден");
@@ -143,27 +145,10 @@ fn main() {
         Err(e) => return fatal(&tongue::f("Не удалось открыть окно: {}", &[&e.to_string()])),
     };
     platform::own_frame(&pip);
-    let extra = |title: &str, top: bool, w: f64, h: f64| {
-        platform::frame(WindowBuilder::new())
-            .with_title(tongue::t(title))
-            .with_visible(false)
-            .with_always_on_top(top)
-            .with_theme(Some(Theme::Dark))
-            .with_background_color(App::backdrop(&settings))
-            .with_min_inner_size(LogicalSize::new(w, h))
-            .build(&events)
-    };
-    let over = app::stage::OVERLAY.then(|| extra("Vigil: оверлей", true, 260.0, 160.0)).transpose();
-    let (over, second) = match (over, extra("Vigil: второй монитор", false, 560.0, 380.0)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => return fatal(&tongue::f("Не удалось открыть окно: {}", &[&e.to_string()])),
-    };
-    if let Some(w) = &over {
-        platform::own_frame(w);
-    }
-    platform::own_frame(&second);
-    let mut app = App::new(window, pip, app::stage::Stage::new(over, second), events.create_proxy(), dir, first, settings, note, fresh);
+    let past = report::arm(&dir, fell, platform::booted());
+    let mut app = App::new(window, pip, events.create_proxy(), dir, first, settings, note, fresh, past);
     if !app.ok() {
+        report::disarm();
         let old = wry::webview_version().ok().filter(|v| v.split('.').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n < ENGINE));
         return fatal(&match old {
             Some(v) => format!("Движок Microsoft Edge WebView2 Runtime устарел: версия {v}, нужна {ENGINE} или новее.\n\nПодключитесь к интернету и обновите Windows или установите WebView2 заново с сайта Microsoft, затем запустите Vigil снова. Ваши данные на месте."),
@@ -182,7 +167,6 @@ fn main() {
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => app.pip_layout(),
                 _ => {}
             },
-            Event::WindowEvent { window_id, ref event, .. } if app.stage_event(window_id, event) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(UserEvent::Quit) => close = true,
             Event::UserEvent(UserEvent::Leave) => quit = true,
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => app.layout(),

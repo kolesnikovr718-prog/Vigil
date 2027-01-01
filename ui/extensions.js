@@ -52,7 +52,7 @@ function draw() {
   ask.replaceChildren(...[busy && h('p.muted', { role: 'status' }, busy), error && h('p.bad', { role: 'alert' }, 'Не получилось: ' + error), done && h('p', { role: 'status' }, done), card && question()].filter(Boolean));
   for (const b of main.querySelectorAll('.add button')) b.disabled = !!busy || !!card;
   const open = new Set([...list.querySelectorAll('details[open]')].map(d => d.closest('.ext').dataset.dir));
-  list.replaceChildren(...(D.list.length ? D.list.map(x => { const e = one(x); e.dataset.dir = x.dir; const d = e.querySelector('details'); if (d && open.has(x.dir)) d.open = true; return e; }) : [h('p.muted', {}, 'Расширений нет.')]));
+  list.replaceChildren(...(D.list.length ? D.list.map(x => { const e = one(x); e.dataset.dir = x.dir; const d = e.querySelector('details'); if (d && open.has(x.dir)) d.open = true; return e; }) : [blank('work', 'Расширений пока нет', 'Скачайте расширение для Chrome или Edge, распакуйте его и покажите Vigil эту папку.', 'Установить из папки', () => pick(null))]));
   if (busy || card) for (const b of list.querySelectorAll('button')) b.disabled = true;
 }
 main.append(h('div.head.add', {}, h('h1', {}, 'Расширения'), btn('Установить из папки', () => pick(null), '.main')),

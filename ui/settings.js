@@ -259,6 +259,7 @@ const general = () => section('general', 'Общее',
   info.engine && h('p.muted', {}, MAC ? `Движок WebKit ${info.engine}, обновляется вместе с macOS.` : `Движок WebView2 Runtime ${info.engine}, обновляется вместе с Windows.` + (info.loader ? ` WebView2Loader.dll ${info.loader}.` : '')),
   up?.on && flip('general.updates', 'Обновлять Vigil самому', 'Новая версия ставится, когда вы закрываете браузер'),
   updates(),
+  opt('Сообщить о проблеме', 'Vigil соберёт файл в «Загрузки»: версия, сведения о компьютере и последние ошибки. Паролей и адресов сайтов в нём нет, отправляете его вы сами', btn('Сохранить отчёт', () => vigil.call('report').then(r => { toast(T('Отчёт «{}» лежит в «Загрузках»', r.name)); vigil.call('report.show').catch(() => {}); }, e => toast(e.message)))),
   opt('Журнал ошибок', 'Файл на этом компьютере. Никуда не отправляется, адресов сайтов в нём нет', btn('Показать файл', () => vigil.call('log.open').catch(e => toast(e.message)))),
   opt('Расширения', 'Установка, разрешения и удаление', h('a.btn', { href: '/extensions.html', style: 'text-decoration:none;text-align:center' }, 'Открыть')));
 // ---------- синхронизация ----------
@@ -333,26 +334,7 @@ const data = () => section('data', 'Личные данные',
     if (!Object.values(wipe).some(Boolean)) return toast('Отметьте, что удалить');
     if (confirm('Удалить отмеченные данные? Вернуть их нельзя.')) vigil.call('data.clear', wipe).then(() => toast('Данные удалены'), e => toast(e.message));
   }), h('a', { href: '/history.html' }, 'Открыть историю')));
-// ---------- оверлей ----------
-let G = null, keyNote = '';
-function combo(e) {
-  if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return '';
-  const n = e.code.match(/^(?:Key|Digit)(.)$/)?.[1] || e.code.match(/^F\d+$/)?.[0] || e.code.match(/^Numpad(\d)$/)?.[0].replace('Numpad', 'Num') || (['Space', 'PageUp', 'PageDown', 'Home', 'End', 'Insert', 'Pause', 'ScrollLock'].includes(e.code) ? e.code : '');
-  return n && [e.ctrlKey && 'Ctrl', e.shiftKey && 'Shift', e.altKey && 'Alt', n].filter(Boolean).join('+');
-}
-function staging() {
-  if (!G) return section('stage', 'Оверлей и второй монитор');
-  const keys = [...G.keys], save = () => vigil.call('stage.keys', { show: keys[0], touch: keys[1] }).then(() => { keyNote = ''; }, e => { keyNote = e.message; }).then(async () => { G = await vigil.call('stage'); restage(); });
-  const field = (i, name, hint) => opt(name, G.bad[i] ? h('span.bad', { role: 'alert' }, G.bad[i]) : hint, h('div.pathrow', {}, h('input', { value: keys[i], readOnly: true, placeholder: 'Нажмите сочетание', 'aria-label': name, onkeydown: e => { if (e.key === 'Tab') return; e.preventDefault(); e.stopPropagation(); const c = combo(e); if (c) { keys[i] = c; e.target.value = c; save(); } } }), btn('Убрать', () => { keys[i] = ''; save(); })));
-  return section('stage', 'Оверлей и второй монитор',
-    h('p.muted', {}, 'Оверлей показывает стрим, чат или гайд поверх игры в окне или без рамки. В эксклюзивном полноэкранном режиме Windows может его не показать: тогда выручит окно второго монитора.'),
-    field(0, 'Показать или скрыть оверлей', 'Действует во всей Windows, пока Vigil запущен'), field(1, 'Просмотр или управление', 'Действует, пока оверлей на экране. В просмотре мышь проходит к игре'),
-    keyNote && h('p.bad', { role: 'alert' }, cap(keyNote)),
-    h('div.row', {}, btn('Открыть оверлей', () => vigil.call('stage.show', { on: true })), btn('Открыть второй монитор', () => vigil.call('stage.open')), h('span')),
-    h('p.muted', {}, 'Чтобы оверлей появлялся вместе с игрой, включите это в её игровом профиле.'));
-}
-const restage = () => document.getElementById('stage')?.replaceWith(staging());
-const PLACES = [['look', 'Внешний вид', 'brush'], ['voice', 'Переводчик', 'voice'], ['news', 'Новости и патчи', 'bell'], ['perf', 'Производительность', 'bolt'], ...(OVERLAY ? [['stage', 'Оверлей', 'screen']] : []), ['sync', 'Синхронизация', 'reload'], ['data', 'Личные данные', 'shield'], ['general', 'Общее', 'gear']];
+const PLACES = [['look', 'Внешний вид', 'brush'], ['voice', 'Переводчик', 'voice'], ['news', 'Новости и патчи', 'bell'], ['perf', 'Производительность', 'bolt'], ['sync', 'Синхронизация', 'reload'], ['data', 'Личные данные', 'shield'], ['general', 'Общее', 'gear']];
 const seek = h('input', { type: 'search', placeholder: 'Найти настройку', 'aria-label': 'Найти настройку', spellcheck: false, oninput: () => { sift(); scrollTo({ top: 0, behavior: 'instant' }); },
   onkeydown: e => { if (e.key === 'Escape') { seek.value = ''; sift(); } } });
 const nothing = h('div', { hidden: true }, blank('search', 'Ничего не нашлось', 'Попробуйте другое слово, например «тема» или «загрузки».'));
@@ -390,7 +372,7 @@ new MutationObserver(() => { if (seek.value) sift(); }).observe(body, { childLis
 function draw() {
   const y = scrollY;
   if (!nav.children.length) nav.append(h('div.seek', {}, icon('search'), seek), ...PLACES.map(([i, t, pic]) => h('a', { href: '#' + i }, icon(pic), t)));
-  body.replaceChildren(nothing, ...[look(), voice(), news(), perf(), OVERLAY && staging(), syncing(), data(), general()].filter(Boolean));
+  body.replaceChildren(nothing, ...[look(), voice(), news(), perf(), syncing(), data(), general()].filter(Boolean));
   sift();
   scrollTo({ top: y, behavior: 'instant' });
   spot();
@@ -413,7 +395,6 @@ const jump = () => { if (location.hash) document.querySelector(location.hash)?.s
   draw();
   jump();
   vigil.painted();
-  vigil.call('stage').then(d => { G = d; restage(); jump(); });
   look2().catch(e => { slip = e.message; }).then(() => { resync(); jump(); });
   [ai, voices] = await Promise.all([vigil.call('ai.status'), vigil.call('voices')]);
   draw();

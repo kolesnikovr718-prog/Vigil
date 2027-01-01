@@ -12,6 +12,9 @@ if (-not $SkipTests) {
     cargo test --locked
     if ($LASTEXITCODE) { throw 'Тесты не прошли' }
 }
+# Откуда Vigil берёт обновления и каким открытым ключом проверяет их подпись.
+if (-not $env:VIGIL_UPDATE_URL) { $env:VIGIL_UPDATE_URL = 'https://github.com/kolesnikovr718-prog/Vigil/releases/latest/download/update.json' }
+if (-not $env:VIGIL_UPDATE_KEY) { $env:VIGIL_UPDATE_KEY = '5fdcb792df709126f024079d476c1f57d727b164701c041c8bc32be6bea04abf' }
 cargo build --release --locked
 if ($LASTEXITCODE) { throw 'Сборка не удалась' }
 $out = 'dist\Vigil'

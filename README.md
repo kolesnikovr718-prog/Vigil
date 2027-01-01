@@ -19,7 +19,7 @@
 **WebView2.** Сайты открывает Microsoft Edge WebView2 Runtime версии 145 или новее. В Windows 11 он есть всегда и обновляется сам.
 Если его нет, установщик предложит скачать его с серверов Microsoft, для этого нужен интернет. Версии видны внизу настроек.
 
-**Обновление.** Vigil обновляется сам, только если при сборке заданы адрес и ключ (см. «Выпуск»). Иначе запустите новый установщик: он попросит открытый Vigil закрыться и заменит программу. Настройки,
+**Обновление.** С версии 1.5.2 Vigil обновляется сам (см. «Выпуск»). Можно и вручную: запустите новый установщик, он попросит открытый Vigil закрыться и заменит программу. Настройки,
 закладки, история, вкладки, профили, игры и модели остаются. Архив распакуйте поверх старого при закрытом Vigil.
 
 **Удаление.** Параметры Windows → Приложения → Vigil. Данные остаются. Чтобы стереть и их, отметьте «Удалить и мои данные Vigil»:
@@ -355,7 +355,7 @@ Rust 1.92+ и Visual Studio Build Tools (C++):
 
 Установщик собирает [NSIS](https://nsis.sourceforge.io) 3.08 или новее из папки, где лежат `Vigil.exe`, `README.md`, `CHANGELOG.md` и `licenses`:
 
-    makensis -DVERSION=1.5.1 -DSOURCE=C:\stage\Vigil -DOUT=C:\out\Vigil-setup-x64.exe installer\vigil.nsi
+    makensis -DVERSION=1.5.2 -DSOURCE=C:\stage\Vigil -DOUT=C:\out\Vigil-setup-x64.exe installer\vigil.nsi
 
 После смены зависимостей обновите тексты лицензий: `python scripts/licenses.py`.
 
@@ -370,10 +370,13 @@ Rust 1.92+ и Visual Studio Build Tools (C++):
 
 ### Автообновление
 
-1. Один раз создайте ключ: `node scripts/update.js key папка`. Файл `update.key` храните в секрете: кто им владеет, тот может выпустить обновление. Команда напечатает открытый ключ.
-2. Собирайте Vigil с переменными `VIGIL_UPDATE_URL` (адрес описания, только https) и `VIGIL_UPDATE_KEY` (открытый ключ).
-3. Для новой версии подпишите описание: `node scripts/update.js sign update.key update.json 1.5.1 mac-arm64=Vigil.zip=https://…/Vigil.zip windows-x64=Vigil-setup-x64.exe=https://…/Vigil-setup-x64.exe`
-4. Выложите `update.json`, `update.json.sig` и сами файлы по этим адресам.
+Vigil берёт описание новой версии из последнего релиза этого репозитория: `https://github.com/kolesnikovr718-prog/Vigil/releases/latest/download/update.json`. Поэтому репозиторий должен быть открытым.
+
+1. Поднимите версию в `Cargo.toml`, допишите `CHANGELOG.md` и соберите установщик. Адрес и открытый ключ подставляет `scripts/build-win.ps1`; их меняют переменные `VIGIL_UPDATE_URL` и `VIGIL_UPDATE_KEY`.
+2. Подпишите описание секретным ключом, вместо X.Y.Z версия: `node scripts/update.js sign update.key update.json X.Y.Z windows-x64=Vigil-setup-x64.exe=https://github.com/kolesnikovr718-prog/Vigil/releases/download/X.Y.Z/Vigil-setup-x64.exe`
+3. Создайте релиз с меткой X.Y.Z и приложите три файла: `Vigil-setup-x64.exe`, `update.json`, `update.json.sig`. Без последних двух обновления у всех перестанут находиться.
+
+`update.key` в репозиторий не кладите: кто им владеет, тот может выпустить обновление. Если его потерять, выпускать обновления станет нельзя, и всем придётся ставить новую версию вручную. Новый ключ: `node scripts/update.js key папка`.
 
 Автотест интерфейса: `sh scripts/ui-test.sh путь/к/Vigil.app`.
 

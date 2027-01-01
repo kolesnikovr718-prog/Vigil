@@ -168,8 +168,8 @@ pub fn apply(dir: &Path, again: bool) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         let (exe, setup) = (std::env::current_exe().map_err(|e| e.to_string())?, home(dir).join("Vigil-setup.exe"));
-        // Установщик сам дождётся закрытия браузера, а потом запускаем новую версию.
-        let after = if again { format!(" && start \"\" \"{}\"", exe.display()) } else { String::new() };
+        // Установщик сам дождётся закрытия браузера. Потом запускаем Vigil, даже если установка не удалась: останется прежняя версия.
+        let after = if again { format!(" & start \"\" \"{}\"", exe.display()) } else { String::new() };
         std::process::Command::new("cmd").raw_arg(format!("/C \"\"{}\" /S{after}\"", setup.display())).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "linux")]
@@ -245,6 +245,18 @@ mod tests {
             assert!(fetch(&dir, &n, |_, _| ()).unwrap_err().contains("повреждён"));
             assert!(!home(&dir).exists() && waiting(&dir).is_none());
         }
+    }
+
+    /// Весь путь на Windows: описание, подпись, загрузка, установщик. Нужны адрес и ключ при сборке и сервер с файлами.
+    #[test]
+    #[ignore = "ставит Vigil в эту систему"]
+    fn real_update() {
+        let dir = std::env::temp_dir().join(format!("vigil-real-{}", crate::random_u64()));
+        fs::create_dir_all(&dir).unwrap();
+        let new = check().unwrap().expect("новая версия");
+        fetch(&dir, &new, |_, _| ()).unwrap();
+        assert_eq!(waiting(&dir), Some(new.version));
+        apply(&dir, false).unwrap();
     }
 
     #[cfg(target_os = "macos")]
